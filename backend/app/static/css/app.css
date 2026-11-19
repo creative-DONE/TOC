@@ -131,7 +131,7 @@ body {
 .gantt-row {
   display: flex;
   border-bottom: 1px solid #F1F5F9;
-  min-height: 38px;
+  min-height: 46px;
   align-items: stretch;
 }
 
@@ -161,9 +161,9 @@ body {
 
 .gantt-batch-block {
   position: absolute;
-  top: 4px;
-  bottom: 4px;
-  border-radius: 3px;
+  top: 3px;
+  bottom: 3px;
+  border-radius: 6px;
   font-size: 11px;
   display: flex;
   align-items: center;
@@ -247,7 +247,7 @@ select:focus {
 
 ::-webkit-scrollbar-thumb {
   background: #CBD5E1;
-  border-radius: 3px;
+  border-radius: 6px;
 }
 
 ::-webkit-scrollbar-thumb:hover {

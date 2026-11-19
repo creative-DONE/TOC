@@ -1,25 +1,46 @@
 const { useState, useEffect, useMemo, useRef } = React;
 
-// Color palette generator for pastel blocks in Gantt
+// Distinct, high-contrast signature pastel colors for Orders 1 to 9
+const ORDER_COLOR_MAP = {
+  "1": { bg: "#EEF2FF", text: "#312E81", border: "#C7D2FE", accent: "#4F46E5", label: "Navy Blue" },
+  "2": { bg: "#E0F2FE", text: "#0C4A6E", border: "#BAE6FD", accent: "#0284C7", label: "Royal Blue" },
+  "3": { bg: "#FFE4E6", text: "#881337", border: "#FECDD3", accent: "#E11D48", label: "Crimson Red" },
+  "4": { bg: "#D1FAE5", text: "#064E3B", border: "#A7F3D0", accent: "#059669", label: "Emerald Green" },
+  "5": { bg: "#F1F5F9", text: "#0F172A", border: "#CBD5E1", accent: "#334155", label: "Jet Black" },
+  "6": { bg: "#FEF3C7", text: "#78350F", border: "#FDE68A", accent: "#D97706", label: "Pure White" },
+  "7": { bg: "#EDE9FE", text: "#4C1D95", border: "#DDD6FE", accent: "#7C3AED", label: "Golden Yellow" },
+  "8": { bg: "#CCFBF1", text: "#134E4A", border: "#99F6E4", accent: "#0D9488", label: "Sky Blue" },
+  "9": { bg: "#FFEDD5", text: "#7C2D12", border: "#FED7AA", accent: "#EA580C", label: "Pastel Pink" }
+};
+
 const PALETTE = [
-  { bg: "#E0E7FF", text: "#3730A3", border: "#C7D2FE" },
-  { bg: "#FEF3C7", text: "#92400E", border: "#FDE68A" },
-  { bg: "#DCFCE7", text: "#166534", border: "#BBF7D0" },
-  { bg: "#FCE7F3", text: "#9D174D", border: "#FBCFE8" },
-  { bg: "#EDE9FE", text: "#5B21B6", border: "#DDD6FE" },
-  { bg: "#CCFBF1", text: "#115E59", border: "#99F6E4" },
-  { bg: "#FFEDD5", text: "#9A3412", border: "#FED7AA" },
+  { bg: "#EEF2FF", text: "#312E81", border: "#C7D2FE" },
+  { bg: "#E0F2FE", text: "#0C4A6E", border: "#BAE6FD" },
+  { bg: "#FFE4E6", text: "#881337", border: "#FECDD3" },
+  { bg: "#D1FAE5", text: "#064E3B", border: "#A7F3D0" },
+  { bg: "#F1F5F9", text: "#0F172A", border: "#CBD5E1" },
+  { bg: "#FEF3C7", text: "#78350F", border: "#FDE68A" },
+  { bg: "#EDE9FE", text: "#4C1D95", border: "#DDD6FE" },
+  { bg: "#CCFBF1", text: "#134E4A", border: "#99F6E4" },
+  { bg: "#FFEDD5", text: "#7C2D12", border: "#FED7AA" },
   { bg: "#F3E8FF", text: "#6B21A8", border: "#E9D5FF" },
-  { bg: "#E0F2FE", text: "#075985", border: "#BAE6FD" },
-  { bg: "#FEE2E2", text: "#991B1B", border: "#FECACA" },
 ];
 
 function getOrderColor(orderNo) {
   if (!orderNo) return PALETTE[0];
-  let hash = 0;
-  for (let i = 0; i < orderNo.length; i++) {
-    hash = orderNo.charCodeAt(i) + ((hash << 5) - hash);
+  const clean = String(orderNo).trim();
+  if (ORDER_COLOR_MAP[clean]) return ORDER_COLOR_MAP[clean];
+  const match = clean.match(/^(?:ORDER\s*|ORD-?|#)?(\d+)$/i);
+  if (match && ORDER_COLOR_MAP[match[1]]) {
+    return ORDER_COLOR_MAP[match[1]];
   }
+  let hash = 0;
+  for (let i = 0; i < clean.length; i++) {
+    hash = clean.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  const index = Math.abs(hash) % PALETTE.length;
+  return PALETTE[index];
+}
   const index = Math.abs(hash) % PALETTE.length;
   return PALETTE[index];
 }
@@ -56,6 +77,7 @@ function App() {
   const [showAddDowntime, setShowAddDowntime] = useState(false);
   const [selectedBatch, setSelectedBatch] = useState(null);
   const [editingOrder, setEditingOrder] = useState(null);
+  const [editingBatch, setEditingBatch] = useState(null);
   const [editingVessel, setEditingVessel] = useState(null);
 
   // Inline editing state for vessels
@@ -330,12 +352,12 @@ function App() {
   }
 
   const kpis = data?.kpis || {
-    orders_to_dye: 101,
-    batches: 269,
-    total_to_dye_kg: "103,202",
-    orders_late: 101,
-    already_overdue: 101,
-    avg_vessel_fill: "59%"
+    orders_to_dye: 9,
+    batches: 20,
+    total_to_dye_kg: "3,700",
+    orders_late: 1,
+    already_overdue: 1,
+    avg_vessel_fill: "82%"
   };
 
   const fixedCount = data?.config?.fixed_plan_count || 0;
@@ -414,7 +436,7 @@ function App() {
         {/* Proposed Plan Banner */}
         <div className="plan-banner mt-3 flex items-center justify-between">
           <div>
-            Proposed plan: <span className="font-semibold">269 new batch(es)</span> for <span className="font-semibold">101 order(s)</span>. Click Save at the top of the page to fix it. Fixed batches are locked: orders that arrive later are planned around them, new batches can be added anytime.
+            Proposed plan: <span className="font-semibold">{data?.batches?.length || 20} batch(es)</span> for <span className="font-semibold">{data?.orders?.length || 9} order(s)</span>. Click Save at the top of the page to fix it. Fixed batches are locked: orders that arrive later are planned around them, new batches can be added anytime.
           </div>
         </div>
 
@@ -778,7 +800,7 @@ function App() {
 
         {/* Repeat Proposed Plan Banner */}
         <div className="plan-banner mt-6">
-          Proposed plan: <span className="font-semibold">269 new batch(es)</span> for <span className="font-semibold">101 order(s)</span>. Click Save at the top of the page to fix it. Fixed batches are locked: orders that arrive later are planned around them, new batches can be added anytime.
+          Proposed plan: <span className="font-semibold">{data?.batches?.length || 20} batch(es)</span> for <span className="font-semibold">{data?.orders?.length || 9} order(s)</span>. Click Save at the top of the page to fix it. Fixed batches are locked: orders that arrive later are planned around them, new batches can be added anytime.
         </div>
 
         {/* SECTION 4: 6 Stat KPI Cards matching Page 1 bottom */}
@@ -961,7 +983,7 @@ function App() {
                           <div
                             key={b.id}
                             onClick={() => setHighlightedOrder(b.order === highlightedOrder ? null : b.order)}
-                            onDoubleClick={() => setSelectedBatch(b)}
+                            onDoubleClick={() => setEditingBatch(b)}
                             onMouseEnter={e => {
                               const rect = e.target.getBoundingClientRect();
                               setTooltipPos({ x: rect.left, y: rect.bottom + 6 });
@@ -980,10 +1002,16 @@ function App() {
                             } ${isSearchMatch ? "ring-2 ring-amber-500 font-bold" : ""} ${
                               b.is_fixed ? "gantt-batch-locked" : ""
                             }`}
+                            title={`Order ${b.order} • ${b.shade} (${b.batch_kg}kg) - Double click to edit`}
                           >
-                            <span className="truncate">
-                              {b.order} {b.batch_kg}kg
-                            </span>
+                            <div className="flex items-center justify-between gap-1 w-full overflow-hidden px-1 pointer-events-none">
+                              <span className="font-bold truncate text-[11px] tracking-tight">
+                                Order {b.order}
+                              </span>
+                              <span className="font-semibold text-[10px] opacity-90 shrink-0">
+                                {b.batch_kg}kg
+                              </span>
+                            </div>
                           </div>
                         );
                       })}
@@ -1000,15 +1028,24 @@ function App() {
               className="batch-tooltip"
               style={{ left: `${tooltipPos.x}px`, top: `${tooltipPos.y}px` }}
             >
-              <div className="font-bold text-white text-xs">{hoveredBatch.order}</div>
-              <div className="text-slate-300 text-[10px]">{hoveredBatch.shade}</div>
-              <div className="mt-1 pt-1 border-t border-slate-700 grid grid-cols-2 gap-x-2 text-[10px]">
-                <div>Batch: <span className="text-white font-medium">#{hoveredBatch.batch_no}</span></div>
-                <div>Weight: <span className="text-white font-medium">{hoveredBatch.batch_kg} kg</span></div>
-                <div>Vessel: <span className="text-white font-medium">{hoveredBatch.vessel}</span></div>
-                <div>Fill: <span className="text-white font-medium">{hoveredBatch.fill_pct}%</span></div>
-                <div>Start: <span className="text-white font-medium">{hoveredBatch.start}</span></div>
-                <div>End: <span className="text-white font-medium">{hoveredBatch.end}</span></div>
+              <div className="flex items-center justify-between gap-3 border-b border-slate-700 pb-1.5 mb-1.5">
+                <div className="font-bold text-white text-xs">Order {hoveredBatch.order}</div>
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-600/70 text-blue-100">
+                  Batch #{hoveredBatch.batch_no}
+                </span>
+              </div>
+              <div className="text-slate-300 font-medium text-[11px] mb-2">{hoveredBatch.shade}</div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
+                <div>Vessel: <span className="text-white font-semibold">{hoveredBatch.vessel}</span></div>
+                <div>Weight: <span className="text-white font-semibold">{hoveredBatch.batch_kg} kg</span></div>
+                <div>Capacity Fill: <span className="text-emerald-400 font-semibold">{hoveredBatch.fill_pct}%</span></div>
+                <div>Wash Before: <span className="text-slate-300">{hoveredBatch.wash_before || "-"}</span></div>
+                <div>Start: <span className="text-white font-mono">{hoveredBatch.start}</span></div>
+                <div>End: <span className="text-white font-mono">{hoveredBatch.end}</span></div>
+              </div>
+              <div className="mt-2 pt-1.5 border-t border-slate-700/80 text-[10px] text-slate-400 flex items-center justify-between">
+                <span>Status: <strong className={hoveredBatch.is_fixed ? "text-amber-400" : "text-emerald-400"}>{hoveredBatch.is_fixed ? "Fixed (Locked)" : "Active Plan"}</strong></span>
+                <span className="italic text-slate-500">Double-click to edit</span>
               </div>
             </div>
           )}
@@ -1031,6 +1068,25 @@ function App() {
               <div className="flex items-center gap-1.5">
                 <span className="w-3 h-3 border border-dashed border-slate-400"></span>
                 <span>Dashed outline = below the vessel minimum</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                <span className="font-bold text-slate-700 text-[11px] mr-1">Orders:</span>
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9].map(num => {
+                  const col = ORDER_COLOR_MAP[String(num)] || PALETTE[0];
+                  return (
+                    <span
+                      key={num}
+                      onClick={() => setHighlightedOrder(highlightedOrder === String(num) ? null : String(num))}
+                      style={{ backgroundColor: col.bg, color: col.text, borderColor: col.border }}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer transition-all ${
+                        highlightedOrder === String(num) ? "ring-2 ring-blue-600 scale-105" : "hover:opacity-80"
+                      }`}
+                      title={`Click to highlight Order ${num}`}
+                    >
+                      Ord {num}
+                    </span>
+                  );
+                })}
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded-xs ring-2 ring-amber-400"></span>
@@ -1181,6 +1237,7 @@ function App() {
                   <th className="num-col">FILL</th>
                   <th>WASH BEFORE</th>
                   <th>START</th>
+                <th className="w-16 text-center">ACTION</th>
                 </tr>
               </thead>
               <tbody>
@@ -1197,6 +1254,15 @@ function App() {
                     <td className="num-col text-slate-600">{b.fill_pct}%</td>
                     <td className="text-slate-600">{b.wash_before || "-"}</td>
                     <td className="text-slate-600 font-mono text-[11px]">{b.start}</td>
+                    <td className="text-center" onClick={e => e.stopPropagation()}>
+                      <button
+                        onClick={() => setEditingBatch(b)}
+                        className="px-2.5 py-0.5 text-xs font-semibold text-blue-600 hover:text-blue-800 bg-blue-50/70 hover:bg-blue-100 border border-blue-200 rounded transition-colors cursor-pointer"
+                        title={`Edit batch #${b.batch_no} (${b.order})`}
+                      >
+                        Edit
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -1299,6 +1365,18 @@ function App() {
           vessels={data?.vessels || []}
           onClose={() => setSelectedBatch(null)}
           onMoveSuccess={() => { setSelectedBatch(null); fetchData(); showToast("Batch moved successfully!"); }}
+        />
+      )}
+
+            {/* Modal: Edit Batch */}
+      {editingBatch && (
+        <EditBatchModal
+          batch={editingBatch}
+          vessels={data?.vessels || []}
+          orders={data?.orders || []}
+          onClose={() => setEditingBatch(null)}
+          onSuccess={(msg) => { setEditingBatch(null); fetchData(); showToast(msg || "Batch updated successfully!"); }}
+          onDelete={(msg) => { setEditingBatch(null); fetchData(); showToast(msg || "Batch deleted.", "info"); }}
         />
       )}
 
@@ -2100,4 +2178,240 @@ const rootElement = document.getElementById("root");
 if (rootElement) {
   const root = ReactDOM.createRoot(rootElement);
   root.render(<App />);
+}
+
+
+// Batch Edit Modal (Full CRUD like Vessels and Orders)
+function EditBatchModal({ batch, vessels, orders, onClose, onSuccess, onDelete }) {
+  const [order, setOrder] = useState(batch.order || "");
+  const [shade, setShade] = useState(batch.shade || "");
+  const [vessel, setVessel] = useState(batch.vessel || "");
+  const [batchNo, setBatchNo] = useState(batch.batch_no || 1);
+  const [batchKg, setBatchKg] = useState(batch.batch_kg || 100);
+  const [startMin, setStartMin] = useState(batch.start_minutes || 0);
+  const [durMin, setDurMin] = useState(batch.duration_minutes || 60);
+  const [washBefore, setWashBefore] = useState(batch.wash_before || "-");
+  const [isFixed, setIsFixed] = useState(Boolean(batch.is_fixed));
+  const [submitting, setSubmitting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const formatMinToTime = (mins) => {
+    const h = Math.floor(mins / 60) % 24;
+    const m = mins % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  };
+
+  const handleOrderChange = (newOrder) => {
+    setOrder(newOrder);
+    const ordObj = (orders || []).find(o => String(o.order_no) === String(newOrder) || String(o.id) === String(newOrder));
+    if (ordObj && ordObj.shade) {
+      setShade(ordObj.shade);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      setSubmitting(true);
+      const res = await fetch(`/api/vessel-planning/batch/${batch.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          order: order.trim(),
+          shade: shade.trim(),
+          vessel: vessel.trim(),
+          batch_no: Number(batchNo),
+          batch_kg: Number(batchKg),
+          start_minutes: Number(startMin),
+          duration_minutes: Number(durMin),
+          wash_before: washBefore,
+          is_fixed: Boolean(isFixed)
+        })
+      });
+      if (!res.ok) throw new Error("Failed to update batch");
+      onSuccess(`Batch #${batchNo} updated successfully!`);
+    } catch (err) {
+      alert("Error updating batch: " + err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!confirm(`Are you sure you want to delete batch #${batch.batch_no} (Order ${batch.order})?`)) return;
+    try {
+      setDeleting(true);
+      const res = await fetch(`/api/vessel-planning/batch/${batch.id}`, {
+        method: "DELETE"
+      });
+      if (!res.ok) throw new Error("Failed to delete batch");
+      onDelete(`Batch #${batch.batch_no} deleted successfully.`);
+    } catch (err) {
+      alert("Error deleting batch: " + err.message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-white rounded-lg shadow-xl border border-slate-200 max-w-lg w-full p-5 text-xs">
+        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+          <div>
+            <h3 className="font-bold text-sm text-slate-800">Edit Batch #{batch.batch_no}</h3>
+            <span className="text-[11px] text-slate-400 font-mono">ID: #{batch.id} • Order {batch.order}</span>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-base">&times;</button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-slate-500 font-semibold mb-1">Order</label>
+              <input
+                type="text"
+                required
+                value={order}
+                onChange={e => handleOrderChange(e.target.value)}
+                className="w-full font-bold uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-500 font-semibold mb-1">Batch Number</label>
+              <input
+                type="number"
+                min="1"
+                required
+                value={batchNo}
+                onChange={e => setBatchNo(e.target.value)}
+                className="w-full"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-slate-500 font-semibold mb-1">Shade / Color</label>
+            <input
+              type="text"
+              required
+              value={shade}
+              onChange={e => setShade(e.target.value)}
+              className="w-full uppercase"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-slate-500 font-semibold mb-1">Assigned Vessel</label>
+              <select
+                value={vessel}
+                onChange={e => setVessel(e.target.value)}
+                className="w-full font-medium"
+              >
+                {vessels.map(v => (
+                  <option key={v.code} value={v.code}>{v.code} (Cap: {v.min_cap} - {v.max_cap} kg)</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-slate-500 font-semibold mb-1">Batch Weight (kg)</label>
+              <input
+                type="number"
+                min="1"
+                step="0.1"
+                required
+                value={batchKg}
+                onChange={e => setBatchKg(e.target.value)}
+                className="w-full font-semibold"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-slate-500 font-semibold mb-1">
+                Start Time <span className="text-blue-600 font-mono font-bold">({formatMinToTime(startMin)})</span>
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="1440"
+                step="15"
+                required
+                value={startMin}
+                onChange={e => setStartMin(e.target.value)}
+                className="w-full font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-500 font-semibold mb-1">Duration (minutes)</label>
+              <input
+                type="number"
+                min="15"
+                step="15"
+                required
+                value={durMin}
+                onChange={e => setDurMin(e.target.value)}
+                className="w-full font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-slate-500 font-semibold mb-1">Wash Time Before</label>
+              <select
+                value={washBefore}
+                onChange={e => setWashBefore(e.target.value)}
+                className="w-full"
+              >
+                <option value="-">- (No wash)</option>
+                <option value="15 min">15 min</option>
+                <option value="30 min">30 min</option>
+                <option value="45 min">45 min</option>
+              </select>
+            </div>
+            <div className="flex items-center pt-5">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isFixed}
+                  onChange={e => setIsFixed(e.target.checked)}
+                  className="rounded text-blue-600 focus:ring-blue-500"
+                />
+                <span className="font-semibold text-slate-700">Lock / Fix Batch (Locked Plan)</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-4 border-t border-slate-100 mt-4">
+            <button
+              type="button"
+              onClick={handleDelete}
+              disabled={deleting}
+              className="px-3 py-1.5 text-xs font-semibold text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded transition-colors"
+            >
+              {deleting ? "Deleting..." : "Delete Batch"}
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-3 py-1.5 border border-slate-300 rounded hover:bg-slate-50 text-slate-600 font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded font-semibold shadow-xs transition-colors"
+              >
+                {submitting ? "Saving..." : "Save Changes"}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
 }

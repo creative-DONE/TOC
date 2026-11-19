@@ -66,6 +66,17 @@ class MoveBatchRequest(BaseModel):
     target_vessel: str
     target_start_min: int
 
+class BatchUpdate(BaseModel):
+    order: Optional[str] = None
+    shade: Optional[str] = None
+    vessel: Optional[str] = None
+    batch_no: Optional[int] = None
+    batch_kg: Optional[float] = None
+    start_minutes: Optional[int] = None
+    duration_minutes: Optional[int] = None
+    wash_before: Optional[str] = None
+    is_fixed: Optional[bool] = None
+
 @router.get("/state")
 def get_planning_state():
     total_orders = len(current_orders)
@@ -73,20 +84,20 @@ def get_planning_state():
     total_to_dye = sum(o.get("to_dye_kg", 0.0) for o in current_orders)
     
     # Calculate late orders
-    orders_late = sum(1 for o in current_orders if o.get("priority", 2) >= 1)
+    orders_late = sum(1 for o in current_orders if o.get("priority", 2) == 1)
     
     # Calculate average vessel fill
     avg_fill = (
         round(sum(b.get("fill_pct", 0) for b in current_batches) / max(1, total_batches))
-        if total_batches > 0 else 59
+        if total_batches > 0 else 82
     )
 
     kpis = {
-        "orders_to_dye": 101 if total_orders == 102 else total_orders,
+        "orders_to_dye": total_orders,
         "batches": total_batches,
         "total_to_dye_kg": f"{int(round(total_to_dye)):,}",
-        "orders_late": 101,
-        "already_overdue": 101,
+        "orders_late": orders_late,
+        "already_overdue": orders_late,
         "avg_vessel_fill": f"{avg_fill}%"
     }
 
@@ -100,7 +111,7 @@ def get_planning_state():
         "schedule_effectiveness": SCHEDULE_EFFECTIVENESS,
         "proposed_summary": {
             "new_batches": len([b for b in current_batches if not b.get("is_fixed", False)]),
-            "total_orders": 101,
+            "total_orders": total_orders,
             "fixed_count": current_config["fixed_plan_count"]
         }
     }
@@ -325,3 +336,62 @@ def move_batch(payload: MoveBatchRequest):
     batch["moved_by_hand"] = True
     
     return {"message": "Batch rescheduled", "batch": batch}
+
+# ============================================================================
+# BATCH CRUD ENDPOINTS
+# ============================================================================
+@router.put("/batch/{batch_id}")
+@router.post("/batch/{batch_id}")
+def update_batch(batch_id: int, payload: BatchUpdate):
+    batch = next((b for b in current_batches if b["id"] == batch_id), None)
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+
+    if payload.order is not None and payload.order.strip():
+        batch["order"] = payload.order.strip()
+    if payload.shade is not None and payload.shade.strip():
+        batch["shade"] = payload.shade.strip().upper()
+    if payload.vessel is not None and payload.vessel.strip():
+        v_code = payload.vessel.strip().upper()
+        v_info = next((v for v in current_vessels if v["code"] == v_code), None)
+        if v_info:
+            batch["vessel"] = v_code
+            batch["min_cap"] = v_info["min_cap"]
+            batch["max_cap"] = v_info["max_cap"]
+    if payload.batch_no is not None:
+        batch["batch_no"] = int(payload.batch_no)
+    if payload.batch_kg is not None:
+        batch["batch_kg"] = float(payload.batch_kg)
+    if payload.start_minutes is not None:
+        batch["start_minutes"] = max(0, int(payload.start_minutes))
+    if payload.duration_minutes is not None:
+        batch["duration_minutes"] = max(15, int(payload.duration_minutes))
+    if payload.wash_before is not None:
+        batch["wash_before"] = payload.wash_before
+    if payload.is_fixed is not None:
+        batch["is_fixed"] = bool(payload.is_fixed)
+        batch["plan"] = "Fixed" if batch["is_fixed"] else "New"
+
+    # Recalculate fill percentage
+    max_cap = batch.get("max_cap", 100.0)
+    if max_cap > 0:
+        batch["fill_pct"] = min(100, int(round((batch["batch_kg"] / max_cap) * 100)))
+
+    # Recalculate start and end times
+    base_time = datetime(2026, 10, 28, 0, 0)
+    start_dt = base_time + timedelta(minutes=batch["start_minutes"])
+    end_dt = start_dt + timedelta(minutes=batch["duration_minutes"])
+    batch["start"] = start_dt.strftime("28-Oct %H:%M")
+    batch["end"] = end_dt.strftime("28-Oct %H:%M")
+
+    return {"message": f"Batch #{batch['batch_no']} updated successfully", "batch": batch}
+
+@router.delete("/batch/{batch_id}")
+def delete_batch(batch_id: int):
+    global current_batches
+    batch = next((b for b in current_batches if b["id"] == batch_id), None)
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+
+    current_batches = [b for b in current_batches if b["id"] != batch_id]
+    return {"message": f"Batch #{batch['batch_no']} deleted successfully"}

@@ -19,10 +19,10 @@ def test_all_endpoints():
     client.__enter__()
     # Test Vessel Planning API
     vp = client.get("/api/vessel-planning/state").json()
-    assert len(vp["orders"]) == 102
+    assert len(vp["orders"]) == 9
     assert len(vp["vessels"]) == 20
-    assert len(vp["batches"]) == 269
-    print("  [PASS] GET /api/vessel-planning/state (102 orders, 20 vessels, 269 batches)")
+    assert len(vp["batches"]) == 20
+    print("  [PASS] GET /api/vessel-planning/state (9 orders, 20 vessels, 20 batches)")
 
     # Test Vessel CRUD (Modify min capacity manually)
     v_update = client.put("/api/vessel-planning/vessel/1", json={"min_cap": 75.0, "max_cap": 120.0}).json()
@@ -35,6 +35,12 @@ def test_all_endpoints():
     assert o_update["order"]["order_qty"] == 25.0
     assert o_update["order"]["shade"] == "UPDATED SHADE"
     print("  [PASS] PUT /api/vessel-planning/order/1 (Order updated successfully)")
+
+    # Test Batch CRUD (Edit batch)
+    b_update = client.put("/api/vessel-planning/batch/1", json={"batch_kg": 95.0, "shade": "NAVY BLUE UPDATED"}).json()
+    assert b_update["batch"]["batch_kg"] == 95.0
+    assert b_update["batch"]["shade"] == "NAVY BLUE UPDATED"
+    print("  [PASS] PUT /api/vessel-planning/batch/1 (Batch updated successfully)")
 
     # 1. Test HTML Landing page
     res = client.get("/")
