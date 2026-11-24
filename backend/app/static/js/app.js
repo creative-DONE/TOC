@@ -41,9 +41,6 @@ function getOrderColor(orderNo) {
   const index = Math.abs(hash) % PALETTE.length;
   return PALETTE[index];
 }
-  const index = Math.abs(hash) % PALETTE.length;
-  return PALETTE[index];
-}
 
 function App() {
   const [data, setData] = useState(null);
