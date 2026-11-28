@@ -69,6 +69,20 @@ function addDaysIso(days) {
 }
 const fmtDateTime = (d) => d.toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
+// Order number label: red (with a hover explanation) when the order's available stock is
+// less than its order quantity
+function OrderNo({ orderNo, order, className = "" }) {
+  const short = order && order.stock_short;
+  return (
+    <span
+      className={`${className} ${short ? "!text-red-600 font-bold" : ""}`}
+      title={short ? `Not enough stock: ${order.stock_qty} kg available for ${order.order_qty} kg ordered (short ${order.stock_short_kg} kg)` : undefined}
+    >
+      {orderNo}
+    </span>
+  );
+}
+
 // One-click "Add to Google Calendar" link for a single batch (opens Google's event form)
 function googleCalendarUrl(batch) {
   const s = parseLocal(batch.start_iso), e = parseLocal(batch.end_iso);
@@ -534,6 +548,14 @@ function App() {
     (data?.batches || []).forEach(b => { if (b.shade && !map[b.shade]) map[b.shade] = getOrderColor(b.shade); });
     return map;
   }, [data]);
+  // Order lookup by number (for the red "not enough stock" order labels)
+  const orderByNo = useMemo(() => {
+    const map = {};
+    (data?.orders || []).forEach(o => { map[o.order_no] = o; });
+    return map;
+  }, [data]);
+  const shortStockCount = (data?.orders || []).filter(o => o.stock_short).length;
+
   // Next free "Order N" number, used to pre-fill the Add order form
   const nextOrderNo = useMemo(() => {
     const nums = (data?.orders || [])
@@ -748,6 +770,11 @@ function App() {
               <span className="text-blue-600 text-xs font-medium">
                 {filteredOrders.length} orders
               </span>
+              {shortStockCount > 0 && (
+                <span className="text-red-600 text-xs font-semibold" title="Order numbers in red have less stock available than the order quantity">
+                  {shortStockCount} with not enough stock
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -809,7 +836,7 @@ function App() {
                 {currentOrdersPageData.map((ord, idx) => (
                   <tr key={ord.id}>
                     <td className="text-slate-400">{(orderPage - 1) * ordersPerPage + idx + 1}</td>
-                    <td className="font-semibold text-slate-800">{ord.order_no}</td>
+                    <td className="font-semibold text-slate-800"><OrderNo orderNo={ord.order_no} order={ord} /></td>
                     <td className="text-slate-600">{ord.shade}</td>
                     <td className="num-col font-medium">{ord.order_qty}</td>
                     <td className="num-col text-slate-600">{ord.stock_qty}</td>
@@ -1271,7 +1298,8 @@ function App() {
                           >
                             <div className="flex items-center justify-between gap-1 w-full overflow-hidden px-1 pointer-events-none">
                               <span className="font-bold truncate text-[11px] tracking-tight">
-                                {b.order}
+                                <OrderNo orderNo={b.order} order={orderByNo[b.order]} />
+                                {orderByNo[b.order]?.stock_short && <span className="text-red-600" title="Not enough stock"> ⚠</span>}
                                 {widthPx >= 170 && (
                                   <span className="font-mono font-normal text-[10px] opacity-75"> · {startClock}–{endClock}</span>
                                 )}
@@ -1299,7 +1327,11 @@ function App() {
               style={{ left: `${tooltipPos.x}px`, top: `${tooltipPos.y}px` }}
             >
               <div className="flex items-center justify-between gap-3 border-b border-slate-700 pb-1.5 mb-1.5">
-                <div className="font-bold text-white text-xs">{hoveredBatch.order}</div>
+                <div className="font-bold text-white text-xs">
+                  {orderByNo[hoveredBatch.order]?.stock_short
+                    ? <span className="text-red-400">{hoveredBatch.order} · not enough stock (short {orderByNo[hoveredBatch.order].stock_short_kg} kg)</span>
+                    : hoveredBatch.order}
+                </div>
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-600/70 text-blue-100">
                   Batch #{hoveredBatch.batch_no}
                 </span>
@@ -1351,9 +1383,9 @@ function App() {
                       className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer transition-all ${
                         highlightedOrder === o.order_no ? "ring-2 ring-blue-600 scale-105" : "hover:opacity-80"
                       }`}
-                      title={`Click to highlight ${o.order_no} (${o.shade})`}
+                      title={`Click to highlight ${o.order_no} (${o.shade})${o.stock_short ? ` — not enough stock, short ${o.stock_short_kg} kg` : ""}`}
                     >
-                      {o.order_no}
+                      <OrderNo orderNo={o.order_no} order={o} />
                     </span>
                   );
                 })}
@@ -1369,6 +1401,10 @@ function App() {
               <div className="flex items-center gap-1.5">
                 <span className="w-[2px] h-3 bg-red-500"></span>
                 <span>Now</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-red-600 font-bold">Order N ⚠</span>
+                <span>Red order number = not enough stock</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="h-3 border-l-2 border-dashed border-red-600"></span>
@@ -1411,7 +1447,7 @@ function App() {
               <tbody>
                 {currentSummaryPageData.map(ord => (
                   <tr key={ord.id}>
-                    <td className="font-semibold text-slate-800">{ord.order_no}</td>
+                    <td className="font-semibold text-slate-800"><OrderNo orderNo={ord.order_no} order={ord} /></td>
                     <td className="num-col text-slate-600">{ord.priority}</td>
                     <td className="text-slate-600">{ord.shade}</td>
                     <td className="num-col font-medium">{ord.order_qty}</td>
@@ -1500,7 +1536,7 @@ function App() {
               <tbody>
                 {currentBatchPageData.map(b => (
                   <tr key={b.id} className="cursor-pointer" onClick={() => setSelectedBatch(b)}>
-                    <td className="font-semibold text-slate-800">{b.order}</td>
+                    <td className="font-semibold text-slate-800"><OrderNo orderNo={b.order} order={orderByNo[b.order]} /></td>
                     <td className="text-slate-600">{b.shade}</td>
                     <td className="num-col text-slate-600">{b.batch_no}</td>
                     <td className="text-slate-600">{b.plan}</td>

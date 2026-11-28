@@ -402,6 +402,10 @@ def get_planning_state():
         else:
             done = None
             o["batches_count"] = 0
+        # Not enough stock: available stock is below the order quantity (shown in red)
+        short = round(max(0.0, float(o.get("order_qty", 0) or 0) - float(o.get("stock_qty", 0) or 0)), 2)
+        o["stock_short_kg"] = short
+        o["stock_short"] = short > 0
         due = _parse_due(o.get("due_date"))
         o["due_iso"] = due.strftime("%Y-%m-%d") if due else None
         if due is None:

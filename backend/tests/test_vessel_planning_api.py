@@ -78,6 +78,14 @@ def test_starts_with_renamed_orders_and_more_can_be_added():
         vp.add_order(vp.OrderCreate(order_no="order 99", shade="NAVY", order_qty=120))
 
 
+def test_orders_with_too_little_stock_are_flagged():
+    vp.add_order(vp.OrderCreate(order_no="Order 98", shade="RED", order_qty=100, stock_qty=40))
+    vp.add_order(vp.OrderCreate(order_no="Order 97", shade="RED", order_qty=100, stock_qty=150))
+    by_no = {o["order_no"]: o for o in vp.get_planning_state()["orders"]}
+    assert by_no["Order 98"]["stock_short"] is True and by_no["Order 98"]["stock_short_kg"] == 60
+    assert by_no["Order 97"]["stock_short"] is False and by_no["Order 97"]["stock_short_kg"] == 0
+
+
 def test_batch_edit_is_kept_and_rest_reorganised():
     batch = vp.current_batches[0]
     target = max(vp.current_vessels, key=lambda v: v["max_cap"])
