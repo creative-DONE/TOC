@@ -78,12 +78,34 @@ def test_starts_with_renamed_orders_and_more_can_be_added():
         vp.add_order(vp.OrderCreate(order_no="order 99", shade="NAVY", order_qty=120))
 
 
-def test_orders_with_too_little_stock_are_flagged():
-    vp.add_order(vp.OrderCreate(order_no="Order 98", shade="RED", order_qty=100, stock_qty=40))
-    vp.add_order(vp.OrderCreate(order_no="Order 97", shade="RED", order_qty=100, stock_qty=150))
-    by_no = {o["order_no"]: o for o in vp.get_planning_state()["orders"]}
-    assert by_no["Order 98"]["stock_short"] is True and by_no["Order 98"]["stock_short_kg"] == 60
-    assert by_no["Order 97"]["stock_short"] is False and by_no["Order 97"]["stock_short_kg"] == 0
+def test_shared_stock_is_used_up_in_order_sequence():
+    """One pool for all orders: Order 1 takes first, each next order gets what's left."""
+    qtys = [o["order_qty"] for o in vp.current_orders]
+    pool = qtys[0] + qtys[1] / 2           # enough for Order 1, half of Order 2
+    vp.update_stock(vp.StockUpdate(material_stock_kg=pool))
+    orders = vp.get_planning_state()["orders"]
+
+    first, second, third = orders[0], orders[1], orders[2]
+    assert first["stock_available_kg"] == pool and not first["stock_short"]
+    assert second["stock_available_kg"] == round(pool - qtys[0], 2)
+    assert second["stock_short"] and second["stock_short_kg"] == round(qtys[1] / 2, 2)
+    assert third["stock_available_kg"] == 0 and third["stock_short_kg"] == third["order_qty"]
+    assert orders[-1]["stock_left_kg"] == 0
+
+
+def test_enough_shared_stock_means_no_order_is_short():
+    vp.update_stock(vp.StockUpdate(material_stock_kg=sum(o["order_qty"] for o in vp.current_orders) + 10))
+    orders = vp.get_planning_state()["orders"]
+    assert not any(o["stock_short"] for o in orders)
+    assert orders[-1]["stock_left_kg"] == 10
+
+
+def test_shared_stock_is_saved_and_validated():
+    vp.update_stock(vp.StockUpdate(material_stock_kg=1234))
+    vp.current_config["material_stock_kg"] = 0
+    assert vp._load_state() and vp.current_config["material_stock_kg"] == 1234
+    with pytest.raises(HTTPException):
+        vp.update_stock(vp.StockUpdate(material_stock_kg=-5))
 
 
 def test_batch_edit_is_kept_and_rest_reorganised():

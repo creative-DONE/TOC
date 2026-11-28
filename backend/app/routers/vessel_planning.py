@@ -54,8 +54,8 @@ def _initial_orders_and_batches():
     orders = deepcopy(INITIAL_ORDERS[:INITIAL_ORDER_COUNT])
     for i, o in enumerate(orders, start=1):
         o["order_no"] = f"Order {i}"
-        # The ERP sample's to_dye_kg values are inconsistent (often equal to stock); derive it
-        o["to_dye_kg"] = round(max(0.0, o["order_qty"] - o["stock_qty"]), 2)
+        # The whole order quantity is dyed; material comes from the shared stock pool
+        o["to_dye_kg"] = round(float(o["order_qty"]), 2)
     # Batches are generated from the orders by reschedule() (the ERP sample batches don't
     # match the order quantities), so every section agrees from the start.
     return orders, []
@@ -71,6 +71,8 @@ def _default_config() -> Dict[str, Any]:
         "safety_buffer_hrs": 4,
         "overdue_new_due_days": 0,
         "schedule_shown": "Optimised (fewest batches)",
+        # One shared pool of material (kg) for all orders, used up in order sequence
+        "material_stock_kg": 500.0,
         "fixed_plan_count": 0
     }
 
@@ -273,6 +275,26 @@ def _order_sort_key(o: Dict[str, Any]):
     return (o.get("priority", 2), due, o.get("id", 0))  # Optimised: priority, then due date
 
 
+def _allocate_stock() -> None:
+    """Share one pool of material between all orders, in order-list sequence.
+
+    Order 1 takes what it needs first, then Order 2 gets what's left, and so on. Each order
+    gets: stock_available_kg (pool left when its turn comes), stock_used_kg, stock_left_kg
+    (pool after it) and stock_short_kg / stock_short (material it is missing -> shown red).
+    """
+    pool = round(max(0.0, float(current_config.get("material_stock_kg", 0) or 0)), 2)
+    for o in current_orders:
+        need = round(max(0.0, float(o.get("order_qty", 0) or 0)), 2)
+        used = min(need, pool)
+        o["to_dye_kg"] = need
+        o["stock_available_kg"] = pool
+        o["stock_used_kg"] = round(used, 2)
+        pool = round(pool - used, 2)
+        o["stock_left_kg"] = pool
+        o["stock_short_kg"] = round(need - used, 2)
+        o["stock_short"] = need - used > 0
+
+
 def reschedule() -> None:
     """Re-plan, then save to disk so the change survives refreshes and server restarts."""
     _replan()
@@ -287,6 +309,7 @@ def _replan() -> None:
     or deleting an order (or changing vessels / downtimes) reorganises the Gantt chart.
     """
     global current_batches
+    _allocate_stock()  # keeps to_dye_kg in step with the order quantities
     if not current_vessels:
         current_batches = [b for b in current_batches if b.get("is_fixed") or b.get("moved_by_hand")]
         return
@@ -370,6 +393,26 @@ if not _load_state():
     reschedule()
 
 
+class StockUpdate(BaseModel):
+    material_stock_kg: float
+
+
+@router.put("/stock")
+@router.post("/stock")
+def update_stock(payload: StockUpdate):
+    if payload.material_stock_kg < 0:
+        raise HTTPException(status_code=400, detail="Available stock cannot be negative")
+    current_config["material_stock_kg"] = round(float(payload.material_stock_kg), 2)
+    _allocate_stock()
+    _save_state()
+    short = sum(1 for o in current_orders if o.get("stock_short"))
+    return {
+        "message": f"Available stock set to {current_config['material_stock_kg']:g} kg — "
+                   f"{short} order(s) without enough stock",
+        "material_stock_kg": current_config["material_stock_kg"],
+    }
+
+
 @router.get("/state")
 def get_planning_state():
     current_config["fixed_plan_count"] = sum(1 for b in current_batches if b.get("is_fixed"))
@@ -377,6 +420,7 @@ def get_planning_state():
         fills = [b.get("fill_pct", 0) for b in current_batches if b.get("vessel") == v["code"]]
         v["fill_pct"] = round(sum(fills) / len(fills)) if fills else 0
     total_batches = len(current_batches)
+    _allocate_stock()
     total_to_dye = sum(o.get("to_dye_kg", 0.0) for o in current_orders)
     plan_start = _parse_start(current_config.get("vessels_free_from"))
 
@@ -402,10 +446,6 @@ def get_planning_state():
         else:
             done = None
             o["batches_count"] = 0
-        # Not enough stock: available stock is below the order quantity (shown in red)
-        short = round(max(0.0, float(o.get("order_qty", 0) or 0) - float(o.get("stock_qty", 0) or 0)), 2)
-        o["stock_short_kg"] = short
-        o["stock_short"] = short > 0
         due = _parse_due(o.get("due_date"))
         o["due_iso"] = due.strftime("%Y-%m-%d") if due else None
         if due is None:
@@ -463,7 +503,7 @@ def add_order(payload: OrderCreate):
         raise HTTPException(status_code=409, detail=f"Order {order_no} already exists")
     due_date = _normalise_due(payload.due_date)
     new_id = max([o["id"] for o in current_orders], default=0) + 1
-    to_dye = max(0.0, payload.order_qty - payload.stock_qty)
+    to_dye = float(payload.order_qty)  # material comes from the shared stock pool
     new_order = {
         "id": new_id,
         "order_no": " ".join(payload.order_no.split()),  # keep "Order 11" as typed (no forced upper-case)
@@ -526,7 +566,7 @@ def update_order(order_id: int, payload: OrderUpdate):
     if payload.wash_mins is not None:
         order["wash_mins"] = int(payload.wash_mins)
 
-    order["to_dye_kg"] = max(0.0, order["order_qty"] - order["stock_qty"])
+    order["to_dye_kg"] = float(order["order_qty"])  # material comes from the shared stock pool
 
     # Synchronize batches for this order
     for b in current_batches:

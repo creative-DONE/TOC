@@ -76,7 +76,7 @@ function OrderNo({ orderNo, order, className = "" }) {
   return (
     <span
       className={`${className} ${short ? "!text-red-600 font-bold" : ""}`}
-      title={short ? `Not enough stock: ${order.stock_qty} kg available for ${order.order_qty} kg ordered (short ${order.stock_short_kg} kg)` : undefined}
+      title={short ? `Not enough stock: only ${order.stock_available_kg} kg of the shared stock is left for this order, it needs ${order.order_qty} kg (short ${order.stock_short_kg} kg)` : undefined}
     >
       {orderNo}
     </span>
@@ -213,6 +213,7 @@ function App() {
   const [vesselsFreeFrom, setVesselsFreeFrom] = useState(() => toLocalInput(new Date()));
   const [safetyBufferHrs, setSafetyBufferHrs] = useState(4);
   const [overdueNewDueDays, setOverdueNewDueDays] = useState(0);
+  const [materialStock, setMaterialStock] = useState(""); // shared stock pool (kg)
   const [scheduleShown, setScheduleShown] = useState("Optimised (fewest batches)");
 
   const [loggedAt] = useState(() => new Date().toLocaleString("en-GB", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", ""));
@@ -235,6 +236,31 @@ function App() {
     setConfirmState(prev => { if (prev) prev.resolve(yes); return null; });
   };
 
+  // Save the shared stock pool (on Enter / leaving the box); every order's stock updates
+  const handleSaveStock = async () => {
+    const val = parseFloat(materialStock);
+    const current = Number(data?.config?.material_stock_kg ?? 0);
+    if (isNaN(val) || val < 0) {
+      showToast("Available stock must be 0 kg or more", "error");
+      setMaterialStock(String(current));
+      return;
+    }
+    if (val === current) return;
+    try {
+      const res = await fetch("/api/vessel-planning/stock", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ material_stock_kg: val })
+      });
+      if (!res.ok) throw new Error(await apiError(res, "Failed to update stock"));
+      const body = await res.json();
+      showToast(body.message || "Available stock updated");
+      await fetchData();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
   const fetchData = async () => {
     try {
       setLoading(true);
@@ -247,6 +273,7 @@ function App() {
         setSafetyBufferHrs(json.config.safety_buffer_hrs ?? 4);
         setOverdueNewDueDays(json.config.overdue_new_due_days ?? 0);
         setScheduleShown(json.config.schedule_shown || "Optimised (fewest batches)");
+        setMaterialStock(String(json.config.material_stock_kg ?? 0));
       }
     } catch (err) {
       console.error("Failed to load vessel planning data:", err);
@@ -746,6 +773,35 @@ function App() {
             </div>
           </div>
 
+          {/* Shared stock pool: one amount of material for all orders, used Order 1 first */}
+          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-end gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1">
+                AVAILABLE STOCK (KG) — SHARED BY ALL ORDERS
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={materialStock}
+                onChange={e => setMaterialStock(e.target.value)}
+                onBlur={handleSaveStock}
+                onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                className="w-40 text-xs font-semibold"
+                title="Press Enter or click away to save"
+              />
+            </div>
+            <p className="text-[11px] text-slate-500 pb-1">
+              Used in order sequence: Order 1 takes what it needs first, the next order gets what is left.
+              {data?.orders?.length > 0 && (
+                <> Left after all orders: <span className="font-semibold">{data.orders[data.orders.length - 1].stock_left_kg} kg</span>.</>
+              )}
+              {shortStockCount > 0 && (
+                <span className="text-red-600 font-semibold"> {shortStockCount} order(s) don't have enough.</span>
+              )}
+            </p>
+          </div>
+
           <div className="flex justify-end items-center gap-2 mt-4 pt-3 border-t border-slate-100">
             <button
               onClick={handleReset}
@@ -839,7 +895,13 @@ function App() {
                     <td className="font-semibold text-slate-800"><OrderNo orderNo={ord.order_no} order={ord} /></td>
                     <td className="text-slate-600">{ord.shade}</td>
                     <td className="num-col font-medium">{ord.order_qty}</td>
-                    <td className="num-col text-slate-600">{ord.stock_qty}</td>
+                    <td
+                      className={`num-col ${ord.stock_short ? "text-red-600 font-semibold" : "text-slate-600"}`}
+                      title={`Shared stock left when this order's turn comes: ${ord.stock_available_kg} kg. It uses ${ord.stock_used_kg} kg, leaving ${ord.stock_left_kg} kg.`}
+                    >
+                      {ord.stock_available_kg}
+                      <span className="block text-[10px] text-slate-400 font-normal">→ {ord.stock_left_kg} left</span>
+                    </td>
                     <td className="num-col text-slate-600">{ord.mins_per_batch}</td>
                     <td className="text-slate-600">{ord.due_date}</td>
                     <td className="num-col text-slate-600">{ord.priority}</td>
@@ -1437,7 +1499,7 @@ function App() {
                   <th className="num-col">PRIORITY</th>
                   <th>SHADE</th>
                   <th className="num-col">ORDER KG</th>
-                  <th className="num-col">STOCK KG</th>
+                  <th className="num-col">STOCK USED KG</th>
                   <th className="num-col">ALREADY FIXED KG</th>
                   <th className="num-col">TO DYE KG</th>
                   <th className="num-col">BATCHES</th>
@@ -1451,7 +1513,7 @@ function App() {
                     <td className="num-col text-slate-600">{ord.priority}</td>
                     <td className="text-slate-600">{ord.shade}</td>
                     <td className="num-col font-medium">{ord.order_qty}</td>
-                    <td className="num-col text-slate-600">{ord.stock_qty}</td>
+                    <td className={`num-col ${ord.stock_short ? "text-red-600 font-semibold" : "text-slate-600"}`} title={`Uses ${ord.stock_used_kg} kg of shared stock${ord.stock_short ? `, short ${ord.stock_short_kg} kg` : ""}`}>{ord.stock_used_kg}</td>
                     <td className="num-col text-slate-600">{ord.already_fixed_kg || 0}</td>
                     <td className="num-col font-medium">{ord.to_dye_kg}</td>
                     <td className="num-col text-slate-600">{ord.batches_count ?? 0}</td>
@@ -1684,7 +1746,6 @@ function AddOrderModal({ defaultOrderNo, onClose, onSuccess }) {
   const [orderNo, setOrderNo] = useState(defaultOrderNo || "");
   const [shade, setShade] = useState("");
   const [orderQty, setOrderQty] = useState(100);
-  const [stockQty, setStockQty] = useState(0);
   const [minsPerBatch, setMinsPerBatch] = useState(60);
   const [dueDate, setDueDate] = useState(() => addDaysIso(7)); // yyyy-mm-dd for the date picker
   const [priority, setPriority] = useState(2);
@@ -1703,7 +1764,6 @@ function AddOrderModal({ defaultOrderNo, onClose, onSuccess }) {
           order_no: orderNo,
           shade,
           order_qty: Number(orderQty),
-          stock_qty: Number(stockQty),
           mins_per_batch: Number(minsPerBatch),
           due_date: dueDate, // yyyy-mm-dd from the date picker; server stores dd/mm/yyyy
           priority: Number(priority),
@@ -1762,15 +1822,8 @@ function AddOrderModal({ defaultOrderNo, onClose, onSuccess }) {
                 className="w-full"
               />
             </div>
-            <div>
-              <label className="block text-slate-500 font-semibold mb-1">Available Stock (kg)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={stockQty}
-                onChange={e => setStockQty(e.target.value)}
-                className="w-full"
-              />
+            <div className="text-[11px] text-slate-500 self-end pb-1">
+              Stock comes from the shared <b>Available stock</b> at the top of the page.
             </div>
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -1844,7 +1897,6 @@ function EditOrderModal({ order, onClose, onSuccess, onDelete }) {
   const [orderNo, setOrderNo] = useState(order.order_no || "");
   const [shade, setShade] = useState(order.shade || "");
   const [orderQty, setOrderQty] = useState(order.order_qty || 100);
-  const [stockQty, setStockQty] = useState(order.stock_qty || 0);
   const [minsPerBatch, setMinsPerBatch] = useState(order.mins_per_batch || 60);
   const [dueDate, setDueDate] = useState(dmyToIso(order.due_date) || addDaysIso(7)); // yyyy-mm-dd
   const [priority, setPriority] = useState(order.priority || 2);
@@ -1864,7 +1916,6 @@ function EditOrderModal({ order, onClose, onSuccess, onDelete }) {
           order_no: orderNo,
           shade,
           order_qty: Number(orderQty),
-          stock_qty: Number(stockQty),
           mins_per_batch: Number(minsPerBatch),
           due_date: dueDate, // yyyy-mm-dd from the date picker; server stores dd/mm/yyyy
           priority: Number(priority),
@@ -1939,15 +1990,8 @@ function EditOrderModal({ order, onClose, onSuccess, onDelete }) {
                 className="w-full"
               />
             </div>
-            <div>
-              <label className="block text-slate-500 font-semibold mb-1">Available Stock (kg)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={stockQty}
-                onChange={e => setStockQty(e.target.value)}
-                className="w-full"
-              />
+            <div className="text-[11px] text-slate-500 self-end pb-1">
+              Stock comes from the shared <b>Available stock</b> at the top of the page.
             </div>
           </div>
           <div className="grid grid-cols-2 gap-2">
