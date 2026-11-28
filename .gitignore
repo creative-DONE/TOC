@@ -13,6 +13,9 @@ env/
 *.sqlite3
 data/exports/*
 !data/exports/.gitkeep
+# Saved vessel-planning edits (local working data)
+data/vessel_planning_state.json
+data/vessel_planning_state.tmp
 
 # Logs
 *.log

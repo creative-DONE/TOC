@@ -42,6 +42,118 @@ function getOrderColor(orderNo) {
   return PALETTE[index];
 }
 
+// ---- Date helpers (all local time; never let the browser parse these as UTC) ----
+const pad2 = (n) => String(n).padStart(2, "0");
+// "YYYY-MM-DDTHH:MM" (or "YYYY-MM-DD") -> Date in local time
+function parseLocal(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(String(iso || ""));
+  if (!m) return null;
+  return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0));
+}
+// Date -> "YYYY-MM-DDTHH:MM" (value format of <input type="datetime-local">)
+function toLocalInput(d) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+// "dd/mm/yyyy" <-> "yyyy-mm-dd" (value format of <input type="date">)
+function dmyToIso(dmy) {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(dmy || "").trim());
+  return m ? `${m[3]}-${pad2(m[2])}-${pad2(m[1])}` : (/^\d{4}-\d{2}-\d{2}$/.test(dmy || "") ? dmy : "");
+}
+function isoToDmy(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+}
+function addDaysIso(days) {
+  const d = new Date(); d.setDate(d.getDate() + days);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+const fmtDateTime = (d) => d.toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+// One-click "Add to Google Calendar" link for a single batch (opens Google's event form)
+function googleCalendarUrl(batch) {
+  const s = parseLocal(batch.start_iso), e = parseLocal(batch.end_iso);
+  if (!s || !e) return null;
+  const g = (d) => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}T${pad2(d.getHours())}${pad2(d.getMinutes())}00`;
+  const params = new URLSearchParams({
+    action: "TEMPLATE",
+    text: `${batch.order} #${batch.batch_no} on ${batch.vessel} (${batch.batch_kg} kg)`,
+    dates: `${g(s)}/${g(e)}`,
+    details: `Shade: ${batch.shade}\nVessel: ${batch.vessel}\nBatch: ${batch.batch_kg} kg, fill ${batch.fill_pct}%`,
+  });
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+// In-page replacements for window.confirm / window.alert. Embedded browsers (like the
+// desktop app's preview pane) silently block native dialogs: confirm() returns false at
+// once, so Delete/Reset buttons did nothing. App registers the real handlers below.
+let confirmBridge = null;
+let errorBridge = null;
+function askConfirm(message) {
+  return confirmBridge ? confirmBridge(message) : Promise.resolve(window.confirm(message));
+}
+function showError(message) {
+  if (errorBridge) errorBridge(message); else console.error(message);
+}
+
+function ConfirmDialog({ message, onAnswer }) {
+  useEffect(() => {
+    const onKey = e => { if (e.key === "Escape") onAnswer(false); if (e.key === "Enter") onAnswer(true); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onAnswer]);
+  return (
+    <div className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
+      <div role="alertdialog" className="bg-white rounded-lg shadow-xl border border-slate-200 max-w-sm w-full p-5 text-xs">
+        <h3 className="font-bold text-sm text-slate-800 mb-2">Please confirm</h3>
+        <p className="text-slate-600">{message}</p>
+        <div className="flex justify-end gap-2 mt-4">
+          <button onClick={() => onAnswer(false)} className="px-3 py-1.5 border border-slate-300 rounded hover:bg-slate-50 text-slate-600">Cancel</button>
+          <button autoFocus onClick={() => onAnswer(true)} className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded font-medium">Yes, continue</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// "order 1" matches exactly Order 1 (not Order 10/11...); any other text is a substring match
+function orderMatches(orderNo, term) {
+  if (!orderNo || !term) return false;
+  const o = String(orderNo).toLowerCase().replace(/\s+/g, " ").trim();
+  const t = term.toLowerCase().replace(/\s+/g, " ").trim();
+  return /^order \d+$/.test(t) ? o === t : o.includes(t);
+}
+
+// Read FastAPI's {"detail": ...} error body so the user sees the real reason a request failed
+async function apiError(res, fallback) {
+  try {
+    const body = await res.json();
+    if (typeof body.detail === "string") return body.detail;
+    if (Array.isArray(body.detail)) return body.detail.map(d => d.msg).join("; ");
+  } catch (e) { /* non-JSON body */ }
+  return `${fallback} (HTTP ${res.status})`;
+}
+
+// Numbered pagination with prev/next and a sliding window, so every page stays reachable
+function Pagination({ page, totalPages, onChange }) {
+  if (totalPages <= 1) return null;
+  const windowSize = 10;
+  let start = Math.max(1, page - Math.floor(windowSize / 2));
+  const end = Math.min(totalPages, start + windowSize - 1);
+  start = Math.max(1, end - windowSize + 1);
+  const pages = [];
+  for (let p = start; p <= end; p++) pages.push(p);
+  return (
+    <div className="flex items-center justify-center gap-1 mt-2.5">
+      <button onClick={() => onChange(Math.max(1, page - 1))} disabled={page === 1} className="pagination-btn disabled:opacity-40" title="Previous page">&lt;</button>
+      {pages.map(p => (
+        <button key={p} onClick={() => onChange(p)} className={`pagination-btn ${page === p ? "active" : ""}`}>{p}</button>
+      ))}
+      <button onClick={() => onChange(Math.min(totalPages, page + 1))} disabled={page === totalPages} className="pagination-btn disabled:opacity-40" title="Next page">&gt;</button>
+      <span className="text-[11px] text-slate-400 ml-1">of {totalPages}</span>
+    </div>
+  );
+}
+
 function App() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -64,7 +176,7 @@ function App() {
   const [ganttSearch, setGanttSearch] = useState("");
   const [highlightedOrder, setHighlightedOrder] = useState(null);
   const [colourBy, setColourBy] = useState("Order");
-  const [zoomLevel, setZoomLevel] = useState(1.0);
+  const [zoomLevel, setZoomLevel] = useState(4); // px per minute: 10 min = 40px, room for "02:10" labels
   const [hoveredBatch, setHoveredBatch] = useState(null);
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
 
@@ -84,14 +196,29 @@ function App() {
   const [showAllVessels, setShowAllVessels] = useState(false);
 
   // Form Controls
-  const [vesselsFreeFrom, setVesselsFreeFrom] = useState("2026-10-28T00:00");
+  const [vesselsFreeFrom, setVesselsFreeFrom] = useState(() => toLocalInput(new Date()));
   const [safetyBufferHrs, setSafetyBufferHrs] = useState(4);
   const [overdueNewDueDays, setOverdueNewDueDays] = useState(0);
   const [scheduleShown, setScheduleShown] = useState("Optimised (fewest batches)");
 
+  const [loggedAt] = useState(() => new Date().toLocaleString("en-GB", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", ""));
+  // Ticks every minute so the Gantt's "now" line stays accurate
+  const [nowTick, setNowTick] = useState(() => new Date());
+  useEffect(() => { const t = setInterval(() => setNowTick(new Date()), 60000); return () => clearInterval(t); }, []);
+  const toastTimerRef = useRef(null);
+  const ganttScrollRef = useRef(null);
   const showToast = (msg, type = "success") => {
     setNotification({ msg, type });
-    setTimeout(() => setNotification(null), 4000);
+    // Clear the previous timer so an older toast's timeout doesn't hide a newer toast early
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setNotification(null), type === "error" ? 7000 : 4000);
+  };
+
+  const [confirmState, setConfirmState] = useState(null);
+  confirmBridge = (message) => new Promise(resolve => setConfirmState({ message, resolve }));
+  errorBridge = (message) => showToast(message, "error");
+  const answerConfirm = (yes) => {
+    setConfirmState(prev => { if (prev) prev.resolve(yes); return null; });
   };
 
   const fetchData = async () => {
@@ -101,9 +228,10 @@ function App() {
       const json = await res.json();
       setData(json);
       if (json.config) {
-        setVesselsFreeFrom(json.config.vessels_free_from || "2026-10-28T00:00");
-        setSafetyBufferHrs(json.config.safety_buffer_hrs || 4);
-        setOverdueNewDueDays(json.config.overdue_new_due_days || 0);
+        setVesselsFreeFrom(json.config.vessels_free_from || toLocalInput(new Date()));
+        // ?? (not ||) so a deliberate 0 is not replaced by the default
+        setSafetyBufferHrs(json.config.safety_buffer_hrs ?? 4);
+        setOverdueNewDueDays(json.config.overdue_new_due_days ?? 0);
         setScheduleShown(json.config.schedule_shown || "Optimised (fewest batches)");
       }
     } catch (err) {
@@ -131,8 +259,8 @@ function App() {
     const rawVal = editingMinCaps[vessel.id];
     if (rawVal === undefined) return;
     const val = parseFloat(rawVal);
-    if (isNaN(val) || val < 0) {
-      showToast("Please enter a valid minimum capacity (>= 0 kg)", "error");
+    if (isNaN(val) || val < 0 || val > Number(vessel.max_cap)) {
+      showToast(`Min capacity must be between 0 and the max capacity (${vessel.max_cap} kg)`, "error");
       setEditingMinCaps(prev => {
         const next = { ...prev };
         delete next[vessel.id];
@@ -156,7 +284,7 @@ function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ min_cap: val })
       });
-      if (!res.ok) throw new Error("Failed to update min capacity");
+      if (!res.ok) throw new Error(await apiError(res, "Failed to update min capacity"));
       
       setData(prev => {
         if (!prev) return prev;
@@ -171,6 +299,7 @@ function App() {
         return next;
       });
       showToast(`✓ Vessel ${vessel.code} min capacity updated to ${val} kg!`);
+      fetchData(); // capacity change re-plans the batches on the server
     } catch (err) {
       showToast("Error updating min capacity: " + err.message, "error");
     } finally {
@@ -182,8 +311,8 @@ function App() {
     const rawVal = editingMaxCaps[vessel.id];
     if (rawVal === undefined) return;
     const val = parseFloat(rawVal);
-    if (isNaN(val) || val <= 0) {
-      showToast("Please enter a valid positive maximum capacity (> 0 kg)", "error");
+    if (isNaN(val) || val <= 0 || val < Number(vessel.min_cap)) {
+      showToast(`Max capacity must be > 0 and at least the min capacity (${vessel.min_cap} kg)`, "error");
       setEditingMaxCaps(prev => {
         const next = { ...prev };
         delete next[vessel.id];
@@ -207,7 +336,7 @@ function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ max_cap: val })
       });
-      if (!res.ok) throw new Error("Failed to update max capacity");
+      if (!res.ok) throw new Error(await apiError(res, "Failed to update max capacity"));
       
       setData(prev => {
         if (!prev) return prev;
@@ -228,6 +357,7 @@ function App() {
         return next;
       });
       showToast(`✓ Vessel ${vessel.code} max capacity updated to ${val} kg!`);
+      fetchData(); // capacity change re-plans the batches on the server
     } catch (err) {
       showToast("Error updating max capacity: " + err.message, "error");
     } finally {
@@ -247,6 +377,7 @@ function App() {
           schedule_shown: scheduleShown
         })
       });
+      if (!res.ok) throw new Error(await apiError(res, "Build failed"));
       const resJson = await res.json();
       showToast(resJson.message || "Schedule built successfully!");
       await fetchData();
@@ -258,6 +389,7 @@ function App() {
   const handleSavePlan = async () => {
     try {
       const res = await fetch("/api/vessel-planning/save", { method: "POST" });
+      if (!res.ok) throw new Error(await apiError(res, "Save failed"));
       const resJson = await res.json();
       showToast(resJson.message || "Plan fixed and saved!");
       await fetchData();
@@ -267,8 +399,11 @@ function App() {
   };
 
   const handleReset = async () => {
+    // Reset throws away every order/vessel/downtime edit and the fixed plan, so ask first
+    if (!(await askConfirm("Reset discards all edits, downtimes and the fixed plan, and restores the default data. Continue?"))) return;
     try {
       const res = await fetch("/api/vessel-planning/reset", { method: "POST" });
+      if (!res.ok) throw new Error(await apiError(res, "Reset failed"));
       const resJson = await res.json();
       showToast(resJson.message || "Reset to defaults");
       await fetchData();
@@ -283,7 +418,7 @@ function App() {
     if (!appliedOrderSearch.trim()) return data.orders;
     const term = appliedOrderSearch.toLowerCase();
     return data.orders.filter(o =>
-      (o.order_no && o.order_no.toLowerCase().includes(term)) ||
+      orderMatches(o.order_no, term) ||
       (o.shade && o.shade.toLowerCase().includes(term))
     );
   }, [data, appliedOrderSearch]);
@@ -317,7 +452,7 @@ function App() {
     if (appliedBatchOrderSearch.trim()) {
       const term = appliedBatchOrderSearch.toLowerCase();
       list = list.filter(b =>
-        (b.order && b.order.toLowerCase().includes(term)) ||
+        orderMatches(b.order, term) ||
         (b.shade && b.shade.toLowerCase().includes(term))
       );
     }
@@ -331,13 +466,107 @@ function App() {
     return filteredBatches.slice(start, start + batchesPerPage);
   }, [filteredBatches, batchPage]);
 
-  // Gantt hours ticks Wed 28 Oct: 00:00, 02:00, ... 22:00 (24 hours total)
-  const timeTicks = [
-    "00:00", "02:00", "04:00", "06:00", "08:00", "10:00",
-    "12:00", "14:00", "16:00", "18:00", "20:00", "22:00"
-  ];
-  const totalTimelineMinutes = 24 * 60; // 1440 mins
-  const timelinePixelWidth = Math.round(1440 * (zoomLevel || 1.0));
+  // Keep page numbers valid when the underlying list shrinks (delete, filter, tab switch)
+  useEffect(() => { if (orderPage > totalOrderPages) setOrderPage(totalOrderPages); }, [orderPage, totalOrderPages]);
+  useEffect(() => { if (summaryPage > totalSummaryPages) setSummaryPage(totalSummaryPages); }, [summaryPage, totalSummaryPages]);
+  useEffect(() => { if (batchPage > totalBatchPages) setBatchPage(totalBatchPages); }, [batchPage, totalBatchPages]);
+
+  // Gantt spans whole days, long enough for the last batch (batches can run past midnight)
+  // Day 0 of the plan comes from the server, so dates on the Gantt are real calendar dates
+  const PLAN_START = parseLocal(data?.plan_start) || (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; })();
+  const minutesFromPlanStart = (d) => Math.round((d.getTime() - PLAN_START.getTime()) / 60000);
+  const lastBatchEndMin = Math.max(0, ...((data?.batches || []).map(b => (b.start_minutes || 0) + (b.duration_minutes || 0))));
+  const ganttDays = Math.max(1, Math.ceil(lastBatchEndMin / 1440));
+  const totalTimelineMinutes = ganttDays * 1440;
+  const dayLabels = Array.from({ length: ganttDays }, (_, d) => {
+    const dt = new Date(PLAN_START.getTime() + d * 86400000);
+    return dt.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+  });
+  // zoomLevel = pixels per minute. Everything (bars, ticks, gridlines) is positioned in exact
+  // pixels from it, so a bar's left edge and width match the time scale to the minute.
+  const pxPerMin = zoomLevel || 1;
+  const timelinePixelWidth = Math.round(totalTimelineMinutes * pxPerMin);
+  const ZOOM_MIN = 0.1, ZOOM_MAX = 8;
+  // Label spacing adapts to zoom: 10-minute labels (02:00, 02:10, ...) when there is room
+  const labelStep = [10, 15, 30, 60, 120, 240, 360].find(s => s * pxPerMin >= 38) || 720;
+  const minorStep = 10 * pxPerMin >= 6 ? 10 : labelStep;
+  const fmtClock = (min) => {
+    const m = ((min % 1440) + 1440) % 1440;
+    return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  };
+  const timeTicks = [];
+  for (let m = 0; m < totalTimelineMinutes; m += labelStep) {
+    timeTicks.push({ key: m, left: m * pxPerMin, label: fmtClock(m), hour: m % 60 === 0 });
+  }
+  // Gridlines drawn with CSS gradients at exact minute spacing (cheap, no extra DOM)
+  const gridStyle = {
+    backgroundImage:
+      "linear-gradient(to right, #CBD5E1 1px, transparent 1px), linear-gradient(to right, #EEF2F7 1px, transparent 1px)",
+    backgroundSize: `${60 * pxPerMin}px 100%, ${minorStep * pxPerMin}px 100%`,
+  };
+  // Red "now" line, and the due date (end of the due day) of the clicked/highlighted order
+  const nowMin = minutesFromPlanStart(nowTick);
+  const showNow = nowMin >= 0 && nowMin <= totalTimelineMinutes;
+  const highlightedOrderObj = highlightedOrder ? (data?.orders || []).find(o => o.order_no === highlightedOrder) : null;
+  const highlightedDue = highlightedOrderObj ? parseLocal(highlightedOrderObj.due_iso) : null;
+  const dueMin = highlightedDue ? minutesFromPlanStart(new Date(highlightedDue.getTime() + 86400000)) : null;
+  const dueInView = dueMin !== null && dueMin >= 0 && dueMin <= totalTimelineMinutes;
+  const setZoom = (z) => setZoomLevel(Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(z * 1000) / 1000)));
+  const handleZoomFit = () => {
+    const el = ganttScrollRef.current;
+    const avail = el ? el.clientWidth - 142 : 1200;
+    setZoom(avail / totalTimelineMinutes);
+  };
+  // Scroll the chart so the plan's start (vessels free from) is in view on load and on zoom
+  const freeFromMin = (() => { const d = parseLocal(data?.config?.vessels_free_from); return d ? minutesFromPlanStart(d) : 0; })();
+  useEffect(() => {
+    const el = ganttScrollRef.current;
+    if (el) el.scrollLeft = Math.max(0, freeFromMin * pxPerMin - 30);
+  }, [data?.plan_start, data?.config?.vessels_free_from, pxPerMin]);
+  const handleZoomOneDay = () => {
+    const el = ganttScrollRef.current;
+    const avail = el ? el.clientWidth - 142 : 1200;
+    setZoom(avail / 1440);
+  };
+
+  const shadeColors = useMemo(() => {
+    const map = {};
+    (data?.batches || []).forEach(b => { if (b.shade && !map[b.shade]) map[b.shade] = getOrderColor(b.shade); });
+    return map;
+  }, [data]);
+  // Next free "Order N" number, used to pre-fill the Add order form
+  const nextOrderNo = useMemo(() => {
+    const nums = (data?.orders || [])
+      .map(o => /^order\s+(\d+)$/i.exec(String(o.order_no || "").trim()))
+      .filter(Boolean)
+      .map(m => parseInt(m[1], 10));
+    return `Order ${(nums.length ? Math.max(...nums) : 0) + 1}`;
+  }, [data]);
+
+  const batchColor = (b) => {
+    if (colourBy === "Shade") return shadeColors[b.shade] || getOrderColor(b.shade);
+    if (colourBy === "Vessel") return getOrderColor("V-" + b.vessel);
+    return getOrderColor(b.order);
+  };
+
+  const proposedNew = data?.proposed_summary?.new_batches ?? 0;
+  const proposedOrders = data?.proposed_summary?.total_orders ?? 0;
+  const planBannerText = proposedNew > 0
+    ? <>Proposed plan: <span className="font-semibold">{proposedNew} new batch(es)</span> for <span className="font-semibold">{proposedOrders} order(s)</span>. Click Save at the top of the page to fix it. Fixed batches are locked: orders that arrive later are planned around them, new batches can be added anytime.</>
+    : <>All batches are fixed. Orders that arrive later are planned around them; new batches can be added anytime.</>;
+  const ganttHours = Math.round(lastBatchEndMin / 60);
+
+  const handleDeleteDowntime = async (dt) => {
+    if (!(await askConfirm(`Remove downtime for ${dt.vessel} (${dt.start_time} → ${dt.end_time})?`))) return;
+    try {
+      const res = await fetch(`/api/vessel-planning/downtime/${dt.id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error(await apiError(res, "Failed to remove downtime"));
+      showToast("Downtime removed.");
+      await fetchData();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
 
   if (loading && !data) {
     return (
@@ -348,22 +577,25 @@ function App() {
     );
   }
 
+  // Neutral placeholders if the API call failed — never show made-up numbers
   const kpis = data?.kpis || {
-    orders_to_dye: 9,
-    batches: 20,
-    total_to_dye_kg: "3,700",
-    orders_late: 1,
-    already_overdue: 1,
-    avg_vessel_fill: "82%"
+    orders_to_dye: "-",
+    batches: "-",
+    total_to_dye_kg: "-",
+    orders_late: "-",
+    already_overdue: "-",
+    avg_vessel_fill: "-"
   };
 
   const fixedCount = data?.config?.fixed_plan_count || 0;
 
   return (
     <div className="min-h-screen bg-white text-slate-800 font-sans pb-16">
+      {confirmState && <ConfirmDialog message={confirmState.message} onAnswer={answerConfirm} />}
+
       {/* Toast Notification */}
       {notification && (
-        <div className={`fixed top-4 right-4 z-50 px-4 py-2.5 rounded shadow-lg text-xs font-semibold flex items-center gap-2 border ${
+        <div className={`fixed top-4 right-4 z-[70] px-4 py-2.5 rounded shadow-lg text-xs font-semibold flex items-center gap-2 border ${
           notification.type === "error"
             ? "bg-rose-50 border-rose-300 text-rose-700"
             : "bg-emerald-50 border-emerald-300 text-emerald-800"
@@ -391,7 +623,7 @@ function App() {
 
           <div className="text-right mt-2 sm:mt-0 text-[11px] text-slate-400 space-y-0.5">
             <div>Welcome <span className="font-medium text-slate-600">Administrator</span></div>
-            <div>Logged at : 28/10/2026 15:42</div>
+            <div>Logged at : {loggedAt}</div>
             <div className="font-semibold text-slate-500">Prime AI</div>
             <div className="pt-1">
               <button
@@ -432,9 +664,7 @@ function App() {
 
         {/* Proposed Plan Banner */}
         <div className="plan-banner mt-3 flex items-center justify-between">
-          <div>
-            Proposed plan: <span className="font-semibold">{data?.batches?.length || 20} batch(es)</span> for <span className="font-semibold">{data?.orders?.length || 9} order(s)</span>. Click Save at the top of the page to fix it. Fixed batches are locked: orders that arrive later are planned around them, new batches can be added anytime.
-          </div>
+          <div>{planBannerText}</div>
         </div>
 
         {/* Form Controls Row */}
@@ -445,9 +675,11 @@ function App() {
                 VESSELS FREE FROM
               </label>
               <input
-                type="text"
+                type="datetime-local"
+                step="600"
                 value={vesselsFreeFrom}
                 onChange={e => setVesselsFreeFrom(e.target.value)}
+                title="Pick the date and time the vessels become free, then click Build Schedule"
                 className="w-full text-xs font-mono"
               />
             </div>
@@ -524,7 +756,7 @@ function App() {
                 placeholder="Filter by order no or shade"
                 value={orderSearch}
                 onChange={e => setOrderSearch(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') setAppliedOrderSearch(orderSearch); }}
+                onKeyDown={e => { if (e.key === 'Enter') { setAppliedOrderSearch(orderSearch); setOrderPage(1); } }}
                 className="text-xs py-1 px-2.5 w-48 sm:w-56"
               />
               <button
@@ -601,28 +833,7 @@ function App() {
           </div>
 
           {/* Orders Pagination */}
-          <div className="flex items-center justify-center gap-1 mt-2.5">
-            {Array.from({ length: Math.min(10, totalOrderPages) }).map((_, i) => {
-              const p = i + 1;
-              return (
-                <button
-                  key={p}
-                  onClick={() => setOrderPage(p)}
-                  className={`pagination-btn ${orderPage === p ? "active" : ""}`}
-                >
-                  {p}
-                </button>
-              );
-            })}
-            {totalOrderPages > 10 && (
-              <button
-                onClick={() => setOrderPage(p => Math.min(totalOrderPages, p + 1))}
-                className="pagination-btn"
-              >
-                &gt;
-              </button>
-            )}
-          </div>
+          <Pagination page={orderPage} totalPages={totalOrderPages} onChange={setOrderPage} />
         </div>
 
         {/* SECTION 2: Vessels Table */}
@@ -631,7 +842,7 @@ function App() {
             <div className="flex items-center gap-2">
               <h2 className="text-base font-bold text-slate-900">Vessels</h2>
               <span className="text-blue-600 text-xs font-medium">
-                {data?.vessels?.length || 20} vessels
+                {data?.vessels?.length ?? 0} vessels
               </span>
               {(data?.vessels?.length || 0) > 7 && (
                 <button
@@ -696,6 +907,7 @@ function App() {
                           />
                           {isMinChanged && (
                             <button
+                              onMouseDown={e => e.preventDefault() /* keep focus so input blur doesn't save twice */}
                               onClick={() => handleSaveMinCap(v)}
                               disabled={savingVesselId === v.id}
                               className="px-1.5 py-0.5 bg-blue-600 hover:bg-blue-700 text-white rounded text-[10px] font-bold shadow-xs cursor-pointer"
@@ -721,6 +933,7 @@ function App() {
                           />
                           {isMaxChanged && (
                             <button
+                              onMouseDown={e => e.preventDefault() /* keep focus so input blur doesn't save twice */}
                               onClick={() => handleSaveMaxCap(v)}
                               disabled={savingVesselId === v.id}
                               className="px-1.5 py-0.5 bg-blue-600 hover:bg-blue-700 text-white rounded text-[10px] font-bold shadow-xs cursor-pointer"
@@ -777,6 +990,7 @@ function App() {
                       <th>START TIME</th>
                       <th>END TIME</th>
                       <th>REASON</th>
+                      <th className="w-16 text-center">ACTION</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -786,6 +1000,14 @@ function App() {
                         <td>{b.start_time}</td>
                         <td>{b.end_time}</td>
                         <td>{b.reason}</td>
+                        <td className="text-center">
+                          <button
+                            onClick={() => handleDeleteDowntime(b)}
+                            className="px-2.5 py-0.5 text-xs font-semibold text-red-600 hover:bg-red-50 border border-red-200 rounded cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -796,9 +1018,7 @@ function App() {
         </div>
 
         {/* Repeat Proposed Plan Banner */}
-        <div className="plan-banner mt-6">
-          Proposed plan: <span className="font-semibold">{data?.batches?.length || 20} batch(es)</span> for <span className="font-semibold">{data?.orders?.length || 9} order(s)</span>. Click Save at the top of the page to fix it. Fixed batches are locked: orders that arrive later are planned around them, new batches can be added anytime.
-        </div>
+        <div className="plan-banner mt-6">{planBannerText}</div>
 
         {/* SECTION 4: 6 Stat KPI Cards matching Page 1 bottom */}
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mt-4">
@@ -839,37 +1059,48 @@ function App() {
             <div>
               <h2 className="text-base font-bold text-slate-900">Gantt chart</h2>
               <p className="text-xs text-slate-500">
-                269 batches ({fixedCount} fixed) on 20 vessels, 27 h
+                {data?.batches?.length ?? 0} batches ({fixedCount} fixed) on {data?.vessels?.length ?? 0} vessels, {ganttHours} h
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center border border-slate-300 rounded overflow-hidden">
                 <button
-                  onClick={() => setZoomLevel(z => Math.min(2.0, z + 0.2))}
-                  className="px-2 py-0.5 bg-white hover:bg-slate-50 text-xs border-r border-slate-300"
+                  onClick={() => setZoom(zoomLevel * 1.5)}
+                  disabled={zoomLevel >= ZOOM_MAX}
+                  className="px-2 py-0.5 bg-white hover:bg-slate-50 text-xs border-r border-slate-300 disabled:opacity-40"
                   title="Zoom In"
                 >
                   +
                 </button>
                 <button
-                  onClick={() => setZoomLevel(z => Math.max(0.6, z - 0.2))}
-                  className="px-2 py-0.5 bg-white hover:bg-slate-50 text-xs border-r border-slate-300"
+                  onClick={() => setZoom(zoomLevel / 1.5)}
+                  disabled={zoomLevel <= ZOOM_MIN}
+                  className="px-2 py-0.5 bg-white hover:bg-slate-50 text-xs border-r border-slate-300 disabled:opacity-40"
                   title="Zoom Out"
                 >
                   -
                 </button>
                 <button
-                  onClick={() => setZoomLevel(1.0)}
+                  onClick={handleZoomFit}
                   className="px-2.5 py-0.5 bg-white hover:bg-slate-50 text-xs border-r border-slate-300"
+                  title="Fit the whole plan into the visible width"
                 >
                   Fit
                 </button>
                 <button
-                  onClick={() => setZoomLevel(1.0)}
-                  className="px-2.5 py-0.5 bg-white hover:bg-slate-50 text-xs"
+                  onClick={handleZoomOneDay}
+                  className="px-2.5 py-0.5 bg-white hover:bg-slate-50 text-xs border-r border-slate-300"
+                  title="Show one full day across the visible width"
                 >
                   1 day
+                </button>
+                <button
+                  onClick={() => setZoom(4)}
+                  className="px-2.5 py-0.5 bg-white hover:bg-slate-50 text-xs"
+                  title="10-minute time scale"
+                >
+                  10 min
                 </button>
               </div>
 
@@ -888,7 +1119,7 @@ function App() {
 
               <input
                 type="text"
-                placeholder="Find order or shade"
+                placeholder="Find order (e.g. Order 5) or shade"
                 value={ganttSearch}
                 onChange={e => setGanttSearch(e.target.value)}
                 className="text-xs py-1 px-2.5 w-44"
@@ -899,11 +1130,29 @@ function App() {
               >
                 Clear
               </button>
+              <a
+                href="/api/vessel-planning/calendar.ics"
+                download="vessel-planning.ics"
+                className="px-2.5 py-1 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs rounded"
+                title="Download every batch, due date and downtime as a calendar file. In Google Calendar: Settings → Import & export → Import."
+              >
+                📅 Export to Google Calendar
+              </a>
             </div>
           </div>
+          <p className="text-[11px] text-slate-400 mb-2">
+            Plan starts {fmtDateTime(PLAN_START)} · Now: {fmtDateTime(nowTick)}
+            {highlightedOrderObj && (
+              <> · <span className="text-red-600 font-medium">
+                {highlightedOrderObj.order_no} due {highlightedOrderObj.due_date}
+                {highlightedOrderObj.completes && highlightedOrderObj.completes !== "-" ? `, completes ${highlightedOrderObj.completes}` : ""}
+                {dueMin !== null && dueMin < 0 ? " (already overdue)" : ""}
+              </span></>
+            )}
+          </p>
 
           {/* Gantt Timeline View */}
-          <div className="gantt-container rounded border border-slate-200">
+          <div ref={ganttScrollRef} className="gantt-container rounded border border-slate-200">
             {/* Header Row: Vessel title & Time ticks */}
             <div className="flex border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
               <div className="w-[140px] min-w-[140px] p-2 border-r border-slate-200 sticky left-0 bg-slate-50 z-20">
@@ -913,19 +1162,37 @@ function App() {
                 className="flex flex-col relative"
                 style={{ width: `${timelinePixelWidth}px`, minWidth: `${timelinePixelWidth}px` }}
               >
-                <div className="px-2 py-1 text-slate-500 font-bold border-b border-slate-200">
-                  Wed 28 Oct
-                </div>
-                <div className="flex">
-                  {timeTicks.map((tick, i) => (
+                <div className="relative h-[24px] border-b border-slate-200">
+                  {dayLabels.map((label, d) => (
                     <div
-                      key={tick}
-                      style={{ width: `${timelinePixelWidth / timeTicks.length}px` }}
-                      className="px-1.5 py-1 border-r border-slate-200 text-slate-400 font-mono text-[10px]"
+                      key={label}
+                      style={{ left: `${d * 1440 * pxPerMin}px`, width: `${1440 * pxPerMin}px` }}
+                      className="absolute top-0 bottom-0 px-2 py-1 text-slate-500 font-bold border-l border-slate-300 truncate"
                     >
-                      {tick}
+                      <span className="sticky left-[148px]">{label}</span>
                     </div>
                   ))}
+                  {showNow && (
+                    <div className="absolute top-0 bottom-0 w-[2px] bg-red-500 z-[15]" style={{ left: `${nowMin * pxPerMin}px` }}>
+                      <span className="absolute top-[4px] left-[4px] bg-red-500 text-white text-[9px] font-bold px-1 rounded-sm whitespace-nowrap">Now {fmtClock(nowMin)}</span>
+                    </div>
+                  )}
+                </div>
+                <div className="relative h-[22px]" style={gridStyle}>
+                  {timeTicks.map(tick => (
+                    <div
+                      key={tick.key}
+                      style={{ left: `${tick.left}px` }}
+                      className={`absolute top-0 bottom-0 pl-1 pt-1 font-mono text-[10px] whitespace-nowrap ${
+                        tick.hour ? "text-slate-600 font-semibold" : "text-slate-400"
+                      }`}
+                    >
+                      {tick.label}
+                    </div>
+                  ))}
+                  {showNow && (
+                    <div className="absolute top-0 bottom-0 w-[2px] bg-red-500 z-[15]" style={{ left: `${nowMin * pxPerMin}px` }} />
+                  )}
                 </div>
               </div>
             </div>
@@ -950,28 +1217,27 @@ function App() {
                     {/* Timeline Area with Batches */}
                     <div
                       className="gantt-timeline-area"
-                      style={{ width: `${timelinePixelWidth}px`, minWidth: `${timelinePixelWidth}px` }}
+                      style={{ width: `${timelinePixelWidth}px`, minWidth: `${timelinePixelWidth}px`, ...gridStyle }}
                     >
-                      {/* Vertical Gridlines */}
-                      <div className="absolute inset-0 flex pointer-events-none">
-                        {timeTicks.map(t => (
-                          <div
-                            key={t}
-                            style={{ width: `${timelinePixelWidth / timeTicks.length}px` }}
-                            className="border-r border-slate-100 h-full"
-                          />
-                        ))}
-                      </div>
-
-                      {/* Batches on this vessel */}
+                      {showNow && (
+                        <div className="absolute top-0 bottom-0 w-[2px] bg-red-500 z-[15] pointer-events-none" style={{ left: `${nowMin * pxPerMin}px` }} />
+                      )}
+                      {dueInView && (
+                        <div className="absolute top-0 bottom-0 border-l-2 border-dashed border-red-600 z-[15] pointer-events-none" style={{ left: `${dueMin * pxPerMin}px` }} />
+                      )}
+                      {/* Batches on this vessel: exact pixels, no minimum width */}
                       {vesselBatches.map(b => {
-                        const leftPercent = (b.start_minutes / totalTimelineMinutes) * 100;
-                        const widthPercent = Math.max(1.5, (b.duration_minutes / totalTimelineMinutes) * 100);
-                        const colors = getOrderColor(b.order);
+                        const leftPx = (b.start_minutes || 0) * pxPerMin;
+                        const widthPx = (b.duration_minutes || 0) * pxPerMin;
+                        const startClock = fmtClock(b.start_minutes || 0);
+                        const endClock = fmtClock((b.start_minutes || 0) + (b.duration_minutes || 0));
+                        const colors = batchColor(b);
+                        const belowMin = (b.batch_kg || 0) < (Number(b.min_cap) || 0);
 
-                        const isSearchMatch = ganttSearch.trim() && (
-                          (b.order && b.order.toLowerCase().includes(ganttSearch.toLowerCase())) ||
-                          (b.shade && b.shade.toLowerCase().includes(ganttSearch.toLowerCase()))
+                        const term = ganttSearch.trim().toLowerCase();
+                        const isSearchMatch = term && (
+                          orderMatches(b.order, term) ||
+                          (b.shade && b.shade.toLowerCase().includes(term))
                         );
 
                         const isHighlighted = highlightedOrder && b.order === highlightedOrder;
@@ -982,14 +1248,14 @@ function App() {
                             onClick={() => setHighlightedOrder(b.order === highlightedOrder ? null : b.order)}
                             onDoubleClick={() => setEditingBatch(b)}
                             onMouseEnter={e => {
-                              const rect = e.target.getBoundingClientRect();
-                              setTooltipPos({ x: rect.left, y: rect.bottom + 6 });
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setTooltipPos({ x: Math.min(rect.left, window.innerWidth - 290), y: rect.bottom + 6 });
                               setHoveredBatch(b);
                             }}
                             onMouseLeave={() => setHoveredBatch(null)}
                             style={{
-                              left: `${leftPercent}%`,
-                              width: `${widthPercent}%`,
+                              left: `${leftPx}px`,
+                              width: `${widthPx}px`,
                               backgroundColor: colors.bg,
                               color: colors.text,
                               borderColor: colors.border
@@ -998,16 +1264,23 @@ function App() {
                               isHighlighted ? "gantt-batch-highlighted ring-2 ring-blue-600" : ""
                             } ${isSearchMatch ? "ring-2 ring-amber-500 font-bold" : ""} ${
                               b.is_fixed ? "gantt-batch-locked" : ""
+                            } ${b.moved_by_hand && !isHighlighted && !isSearchMatch ? "ring-2 ring-amber-400" : ""} ${
+                              belowMin ? "border-dashed" : ""
                             }`}
-                            title={`Order ${b.order} • ${b.shade} (${b.batch_kg}kg) - Double click to edit`}
+                            title={`${b.order} • ${b.shade} (${b.batch_kg} kg) • ${startClock}–${endClock} (${b.duration_minutes} min) — double-click to edit`}
                           >
                             <div className="flex items-center justify-between gap-1 w-full overflow-hidden px-1 pointer-events-none">
                               <span className="font-bold truncate text-[11px] tracking-tight">
-                                Order {b.order}
+                                {b.order}
+                                {widthPx >= 170 && (
+                                  <span className="font-mono font-normal text-[10px] opacity-75"> · {startClock}–{endClock}</span>
+                                )}
                               </span>
-                              <span className="font-semibold text-[10px] opacity-90 shrink-0">
-                                {b.batch_kg}kg
-                              </span>
+                              {widthPx >= 90 && (
+                                <span className="font-semibold text-[10px] opacity-90 shrink-0">
+                                  {b.batch_kg}kg
+                                </span>
+                              )}
                             </div>
                           </div>
                         );
@@ -1026,7 +1299,7 @@ function App() {
               style={{ left: `${tooltipPos.x}px`, top: `${tooltipPos.y}px` }}
             >
               <div className="flex items-center justify-between gap-3 border-b border-slate-700 pb-1.5 mb-1.5">
-                <div className="font-bold text-white text-xs">Order {hoveredBatch.order}</div>
+                <div className="font-bold text-white text-xs">{hoveredBatch.order}</div>
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-600/70 text-blue-100">
                   Batch #{hoveredBatch.batch_no}
                 </span>
@@ -1052,7 +1325,7 @@ function App() {
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]">
               <div className="flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded-xs bg-indigo-100 border border-indigo-300"></span>
-                <span>Each order has its own colour (colours repeat)</span>
+                <span>Each {colourBy.toLowerCase()} has its own colour (colours repeat)</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded-xs bg-slate-100 border border-slate-500"></span>
@@ -1068,19 +1341,19 @@ function App() {
               </div>
               <div className="flex flex-wrap items-center gap-1.5 ml-auto">
                 <span className="font-bold text-slate-700 text-[11px] mr-1">Orders:</span>
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9].map(num => {
-                  const col = ORDER_COLOR_MAP[String(num)] || PALETTE[0];
+                {(data?.orders || []).map(o => {
+                  const col = getOrderColor(o.order_no);
                   return (
                     <span
-                      key={num}
-                      onClick={() => setHighlightedOrder(highlightedOrder === String(num) ? null : String(num))}
+                      key={o.id}
+                      onClick={() => setHighlightedOrder(highlightedOrder === o.order_no ? null : o.order_no)}
                       style={{ backgroundColor: col.bg, color: col.text, borderColor: col.border }}
                       className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer transition-all ${
-                        highlightedOrder === String(num) ? "ring-2 ring-blue-600 scale-105" : "hover:opacity-80"
+                        highlightedOrder === o.order_no ? "ring-2 ring-blue-600 scale-105" : "hover:opacity-80"
                       }`}
-                      title={`Click to highlight Order ${num}`}
+                      title={`Click to highlight ${o.order_no} (${o.shade})`}
                     >
-                      Ord {num}
+                      {o.order_no}
                     </span>
                   );
                 })}
@@ -1093,10 +1366,18 @@ function App() {
                 <span className="w-3 h-3 bg-slate-200"></span>
                 <span>Holiday</span>
               </div>
+              <div className="flex items-center gap-1.5">
+                <span className="w-[2px] h-3 bg-red-500"></span>
+                <span>Now</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="h-3 border-l-2 border-dashed border-red-600"></span>
+                <span>Due date of the clicked order</span>
+              </div>
             </div>
 
             <p className="text-[11px] text-slate-400">
-              Hover a batch for details: Click a batch to highlight every batch of that order. Type in the box to find an order or shade. Drag a batch to another vessel, day or time; the rest of the plan is rescheduled around it. Fixed plan batches cannot be moved.
+              Hover a batch for details. Click a batch to highlight every batch of that order. Type in the box to find an order or shade. Double-click a batch (or use Edit in the batch schedule) to change it or move it to another vessel or time; click a batch schedule row for details and an "Add to Google Calendar" link. Fixed plan batches cannot be moved.
             </p>
           </div>
         </div>
@@ -1107,7 +1388,7 @@ function App() {
             <div className="flex items-center gap-2">
               <h2 className="text-base font-bold text-slate-900">Order summary</h2>
               <span className="text-blue-600 text-xs font-medium">
-                {data?.orders?.length || 102} orders
+                {data?.orders?.length ?? 0} orders
               </span>
             </div>
           </div>
@@ -1137,8 +1418,8 @@ function App() {
                     <td className="num-col text-slate-600">{ord.stock_qty}</td>
                     <td className="num-col text-slate-600">{ord.already_fixed_kg || 0}</td>
                     <td className="num-col font-medium">{ord.to_dye_kg}</td>
-                    <td className="num-col text-slate-600">{ord.batches_count || 1}</td>
-                    <td className="text-slate-600">{ord.completes || "28-Oct 23:59"}</td>
+                    <td className="num-col text-slate-600">{ord.batches_count ?? 0}</td>
+                    <td className="text-slate-600">{ord.completes || "-"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1146,28 +1427,7 @@ function App() {
           </div>
 
           {/* Order Summary Pagination */}
-          <div className="flex items-center justify-center gap-1 mt-2.5">
-            {Array.from({ length: Math.min(10, totalSummaryPages) }).map((_, i) => {
-              const p = i + 1;
-              return (
-                <button
-                  key={p}
-                  onClick={() => setSummaryPage(p)}
-                  className={`pagination-btn ${summaryPage === p ? "active" : ""}`}
-                >
-                  {p}
-                </button>
-              );
-            })}
-            {totalSummaryPages > 10 && (
-              <button
-                onClick={() => setSummaryPage(p => Math.min(totalSummaryPages, p + 1))}
-                className="pagination-btn"
-              >
-                &gt;
-              </button>
-            )}
-          </div>
+          <Pagination page={summaryPage} totalPages={totalSummaryPages} onChange={setSummaryPage} />
         </div>
 
         {/* SECTION 7: Batch Schedule Table (Page 2 & 3) */}
@@ -1186,7 +1446,7 @@ function App() {
                 placeholder="Filter by order no"
                 value={batchOrderSearch}
                 onChange={e => setBatchOrderSearch(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') setAppliedBatchOrderSearch(batchOrderSearch); }}
+                onKeyDown={e => { if (e.key === 'Enter') { setAppliedBatchOrderSearch(batchOrderSearch); setBatchPage(1); } }}
                 className="text-xs py-1 px-2.5 w-44"
               />
               <select
@@ -1267,28 +1527,7 @@ function App() {
           </div>
 
           {/* Batch Schedule Pagination */}
-          <div className="flex items-center justify-center gap-1 mt-2.5">
-            {Array.from({ length: Math.min(10, totalBatchPages) }).map((_, i) => {
-              const p = i + 1;
-              return (
-                <button
-                  key={p}
-                  onClick={() => setBatchPage(p)}
-                  className={`pagination-btn ${batchPage === p ? "active" : ""}`}
-                >
-                  {p}
-                </button>
-              );
-            })}
-            {totalBatchPages > 10 && (
-              <button
-                onClick={() => setBatchPage(p => Math.min(totalBatchPages, p + 1))}
-                className="pagination-btn"
-              >
-                &gt;
-              </button>
-            )}
-          </div>
+          <Pagination page={batchPage} totalPages={totalBatchPages} onChange={setBatchPage} />
         </div>
 
         {/* SECTION 8: Schedule Effectiveness Table (Page 3) */}
@@ -1333,8 +1572,9 @@ function App() {
       {/* Modal: Add Order */}
       {showAddOrder && (
         <AddOrderModal
+          defaultOrderNo={nextOrderNo}
           onClose={() => setShowAddOrder(false)}
-          onSuccess={() => { setShowAddOrder(false); fetchData(); showToast("Order added successfully!"); }}
+          onSuccess={(msg) => { setShowAddOrder(false); fetchData(); showToast(msg || "Order added successfully!"); }}
         />
       )}
 
@@ -1342,7 +1582,7 @@ function App() {
       {showAddVessel && (
         <AddVesselModal
           onClose={() => setShowAddVessel(false)}
-          onSuccess={() => { setShowAddVessel(false); fetchData(); showToast("Vessel added successfully!"); }}
+          onSuccess={(msg) => { setShowAddVessel(false); fetchData(); showToast(msg || "Vessel added successfully!"); }}
         />
       )}
 
@@ -1350,8 +1590,9 @@ function App() {
       {showAddDowntime && (
         <AddDowntimeModal
           vessels={data?.vessels || []}
+          defaultStart={data?.config?.vessels_free_from}
           onClose={() => setShowAddDowntime(false)}
-          onSuccess={() => { setShowAddDowntime(false); fetchData(); showToast("Downtime registered!"); }}
+          onSuccess={(msg) => { setShowAddDowntime(false); fetchData(); showToast(msg || "Downtime registered!"); }}
         />
       )}
 
@@ -1360,8 +1601,9 @@ function App() {
         <BatchDetailModal
           batch={selectedBatch}
           vessels={data?.vessels || []}
+          planStart={data?.plan_start}
           onClose={() => setSelectedBatch(null)}
-          onMoveSuccess={() => { setSelectedBatch(null); fetchData(); showToast("Batch moved successfully!"); }}
+          onMoveSuccess={(msg) => { setSelectedBatch(null); fetchData(); showToast(msg || "Batch moved successfully!"); }}
         />
       )}
 
@@ -1371,6 +1613,7 @@ function App() {
           batch={editingBatch}
           vessels={data?.vessels || []}
           orders={data?.orders || []}
+          planStart={data?.plan_start}
           onClose={() => setEditingBatch(null)}
           onSuccess={(msg) => { setEditingBatch(null); fetchData(); showToast(msg || "Batch updated successfully!"); }}
           onDelete={(msg) => { setEditingBatch(null); fetchData(); showToast(msg || "Batch deleted.", "info"); }}
@@ -1401,13 +1644,13 @@ function App() {
 }
 
 // Add Order Modal
-function AddOrderModal({ onClose, onSuccess }) {
-  const [orderNo, setOrderNo] = useState("");
+function AddOrderModal({ defaultOrderNo, onClose, onSuccess }) {
+  const [orderNo, setOrderNo] = useState(defaultOrderNo || "");
   const [shade, setShade] = useState("");
   const [orderQty, setOrderQty] = useState(100);
   const [stockQty, setStockQty] = useState(0);
   const [minsPerBatch, setMinsPerBatch] = useState(60);
-  const [dueDate, setDueDate] = useState("28/10/2026");
+  const [dueDate, setDueDate] = useState(() => addDaysIso(7)); // yyyy-mm-dd for the date picker
   const [priority, setPriority] = useState(2);
   const [washMins, setWashMins] = useState(30);
   const [submitting, setSubmitting] = useState(false);
@@ -1417,7 +1660,7 @@ function AddOrderModal({ onClose, onSuccess }) {
     if (!orderNo.trim() || !shade.trim()) return;
     try {
       setSubmitting(true);
-      await fetch("/api/vessel-planning/order", {
+      const res = await fetch("/api/vessel-planning/order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1426,14 +1669,16 @@ function AddOrderModal({ onClose, onSuccess }) {
           order_qty: Number(orderQty),
           stock_qty: Number(stockQty),
           mins_per_batch: Number(minsPerBatch),
-          due_date: dueDate,
+          due_date: dueDate, // yyyy-mm-dd from the date picker; server stores dd/mm/yyyy
           priority: Number(priority),
           wash_mins: Number(washMins)
         })
       });
-      onSuccess();
+      if (!res.ok) throw new Error(await apiError(res, "Request rejected"));
+      const okBody = await res.json().catch(() => ({}));
+      onSuccess(okBody.message);
     } catch (err) {
-      alert("Failed to create order: " + err.message);
+      showError("Failed to create order: " + err.message);
     } finally {
       setSubmitting(false);
     }
@@ -1452,10 +1697,10 @@ function AddOrderModal({ onClose, onSuccess }) {
             <input
               type="text"
               required
-              placeholder="e.g. 26INH29900"
+              placeholder="e.g. Order 11"
               value={orderNo}
               onChange={e => setOrderNo(e.target.value)}
-              className="w-full uppercase font-mono"
+              className="w-full font-mono"
             />
           </div>
           <div>
@@ -1516,7 +1761,8 @@ function AddOrderModal({ onClose, onSuccess }) {
             <div>
               <label className="block text-slate-500 font-semibold mb-1">Due Date</label>
               <input
-                type="text"
+                type="date"
+                required
                 value={dueDate}
                 onChange={e => setDueDate(e.target.value)}
                 className="w-full"
@@ -1564,7 +1810,7 @@ function EditOrderModal({ order, onClose, onSuccess, onDelete }) {
   const [orderQty, setOrderQty] = useState(order.order_qty || 100);
   const [stockQty, setStockQty] = useState(order.stock_qty || 0);
   const [minsPerBatch, setMinsPerBatch] = useState(order.mins_per_batch || 60);
-  const [dueDate, setDueDate] = useState(order.due_date || "28/10/2026");
+  const [dueDate, setDueDate] = useState(dmyToIso(order.due_date) || addDaysIso(7)); // yyyy-mm-dd
   const [priority, setPriority] = useState(order.priority || 2);
   const [washMins, setWashMins] = useState(order.wash_mins || 30);
   const [submitting, setSubmitting] = useState(false);
@@ -1584,31 +1830,31 @@ function EditOrderModal({ order, onClose, onSuccess, onDelete }) {
           order_qty: Number(orderQty),
           stock_qty: Number(stockQty),
           mins_per_batch: Number(minsPerBatch),
-          due_date: dueDate,
+          due_date: dueDate, // yyyy-mm-dd from the date picker; server stores dd/mm/yyyy
           priority: Number(priority),
           wash_mins: Number(washMins)
         })
       });
-      if (!res.ok) throw new Error("Failed to update order");
-      onSuccess(`✓ Order ${orderNo} updated successfully!`);
+      if (!res.ok) throw new Error(await apiError(res, "Request rejected"));
+      onSuccess(`✓ ${orderNo} updated — schedule reorganised`);
     } catch (err) {
-      alert("Failed to update order: " + err.message);
+      showError("Failed to update order: " + err.message);
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!confirm(`Are you sure you want to delete order ${order.order_no}?`)) return;
+    if (!(await askConfirm(`Are you sure you want to delete ${order.order_no}? Its batches are removed and the schedule is reorganised.`))) return;
     try {
       setDeleting(true);
       const res = await fetch(`/api/vessel-planning/order/${order.id}`, {
         method: "DELETE"
       });
-      if (!res.ok) throw new Error("Failed to delete order");
-      onDelete(`Order ${order.order_no} deleted successfully.`);
+      if (!res.ok) throw new Error(await apiError(res, "Request rejected"));
+      onDelete(`${order.order_no} deleted — schedule reorganised`);
     } catch (err) {
-      alert("Failed to delete order: " + err.message);
+      showError("Failed to delete order: " + err.message);
     } finally {
       setDeleting(false);
     }
@@ -1632,7 +1878,7 @@ function EditOrderModal({ order, onClose, onSuccess, onDelete }) {
               required
               value={orderNo}
               onChange={e => setOrderNo(e.target.value)}
-              className="w-full uppercase font-mono"
+              className="w-full font-mono"
             />
           </div>
           <div>
@@ -1692,7 +1938,8 @@ function EditOrderModal({ order, onClose, onSuccess, onDelete }) {
             <div>
               <label className="block text-slate-500 font-semibold mb-1">Due Date</label>
               <input
-                type="text"
+                type="date"
+                required
                 value={dueDate}
                 onChange={e => setDueDate(e.target.value)}
                 className="w-full"
@@ -1755,7 +2002,7 @@ function AddVesselModal({ onClose, onSuccess }) {
     if (!code.trim()) return;
     try {
       setSubmitting(true);
-      await fetch("/api/vessel-planning/vessel", {
+      const res = await fetch("/api/vessel-planning/vessel", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1764,9 +2011,11 @@ function AddVesselModal({ onClose, onSuccess }) {
           max_cap: Number(maxCap)
         })
       });
-      onSuccess();
+      if (!res.ok) throw new Error(await apiError(res, "Request rejected"));
+      const okBody = await res.json().catch(() => ({}));
+      onSuccess(okBody.message);
     } catch (err) {
-      alert("Failed to create vessel: " + err.message);
+      showError("Failed to create vessel: " + err.message);
     } finally {
       setSubmitting(false);
     }
@@ -1854,26 +2103,26 @@ function EditVesselModal({ vessel, onClose, onSuccess, onDelete }) {
           max_cap: Number(maxCap)
         })
       });
-      if (!res.ok) throw new Error("Failed to update vessel");
+      if (!res.ok) throw new Error(await apiError(res, "Request rejected"));
       onSuccess(`✓ Vessel ${code} updated successfully!`);
     } catch (err) {
-      alert("Failed to update vessel: " + err.message);
+      showError("Failed to update vessel: " + err.message);
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!confirm(`Are you sure you want to delete vessel ${vessel.code}?`)) return;
+    if (!(await askConfirm(`Are you sure you want to delete vessel ${vessel.code}?`))) return;
     try {
       setDeleting(true);
       const res = await fetch(`/api/vessel-planning/vessel/${vessel.id}`, {
         method: "DELETE"
       });
-      if (!res.ok) throw new Error("Failed to delete vessel");
+      if (!res.ok) throw new Error(await apiError(res, "Request rejected"));
       onDelete(`Vessel ${vessel.code} deleted successfully.`);
     } catch (err) {
-      alert("Failed to delete vessel: " + err.message);
+      showError("Failed to delete vessel: " + err.message);
     } finally {
       setDeleting(false);
     }
@@ -1954,10 +2203,11 @@ function EditVesselModal({ vessel, onClose, onSuccess, onDelete }) {
 }
 
 // Add Downtime Modal
-function AddDowntimeModal({ vessels, onClose, onSuccess }) {
+function AddDowntimeModal({ vessels, defaultStart, onClose, onSuccess }) {
   const [vessel, setVessel] = useState("");
-  const [startTime, setStartTime] = useState("2026-10-28T08:00");
-  const [endTime, setEndTime] = useState("2026-10-28T12:00");
+  const initialStart = parseLocal(defaultStart) || new Date();
+  const [startTime, setStartTime] = useState(() => toLocalInput(initialStart));
+  const [endTime, setEndTime] = useState(() => toLocalInput(new Date(initialStart.getTime() + 4 * 3600000)));
   const [reason, setReason] = useState("Preventive Maintenance");
   const [submitting, setSubmitting] = useState(false);
 
@@ -1965,7 +2215,7 @@ function AddDowntimeModal({ vessels, onClose, onSuccess }) {
     e.preventDefault();
     try {
       setSubmitting(true);
-      await fetch("/api/vessel-planning/downtime", {
+      const res = await fetch("/api/vessel-planning/downtime", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1975,9 +2225,11 @@ function AddDowntimeModal({ vessels, onClose, onSuccess }) {
           reason
         })
       });
-      onSuccess();
+      if (!res.ok) throw new Error(await apiError(res, "Request rejected"));
+      const okBody = await res.json().catch(() => ({}));
+      onSuccess(okBody.message);
     } catch (err) {
-      alert("Failed to add downtime: " + err.message);
+      showError("Failed to add downtime: " + err.message);
     } finally {
       setSubmitting(false);
     }
@@ -2009,7 +2261,9 @@ function AddDowntimeModal({ vessels, onClose, onSuccess }) {
           <div>
             <label className="block text-slate-500 font-semibold mb-1">Start Time</label>
             <input
-              type="text"
+              type="datetime-local"
+              step="600"
+              required
               value={startTime}
               onChange={e => setStartTime(e.target.value)}
               className="w-full font-mono"
@@ -2018,7 +2272,10 @@ function AddDowntimeModal({ vessels, onClose, onSuccess }) {
           <div>
             <label className="block text-slate-500 font-semibold mb-1">End Time</label>
             <input
-              type="text"
+              type="datetime-local"
+              step="600"
+              required
+              min={startTime}
               value={endTime}
               onChange={e => setEndTime(e.target.value)}
               className="w-full font-mono"
@@ -2056,26 +2313,35 @@ function AddDowntimeModal({ vessels, onClose, onSuccess }) {
 }
 
 // Batch Details & Move Modal
-function BatchDetailModal({ batch, vessels, onClose, onMoveSuccess }) {
+function BatchDetailModal({ batch, vessels, planStart, onClose, onMoveSuccess }) {
   const [targetVessel, setTargetVessel] = useState(batch.vessel);
-  const [startMin, setStartMin] = useState(batch.start_minutes || 0);
+  // Pick a real date & time; converted to minutes from the plan's day 0 for the server
+  const [startAt, setStartAt] = useState(batch.start_iso || "");
   const [moving, setMoving] = useState(false);
+  const gcalUrl = googleCalendarUrl(batch);
 
   const handleMove = async () => {
+    const day0 = parseLocal(planStart);
+    const picked = parseLocal(startAt);
+    if (!day0 || !picked) { showError("Pick a valid start date and time"); return; }
+    const startMin = Math.round((picked.getTime() - day0.getTime()) / 60000);
+    if (startMin < 0) { showError("The start time can't be before the plan starts (" + fmtDateTime(day0) + ")"); return; }
     try {
       setMoving(true);
-      await fetch("/api/vessel-planning/move-batch", {
+      const res = await fetch("/api/vessel-planning/move-batch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           batch_id: batch.id,
           target_vessel: targetVessel,
-          target_start_min: Number(startMin)
+          target_start_min: startMin
         })
       });
-      onMoveSuccess();
+      if (!res.ok) throw new Error(await apiError(res, "Request rejected"));
+      const okBody = await res.json().catch(() => ({}));
+      onMoveSuccess(okBody.message);
     } catch (err) {
-      alert("Failed to move batch: " + err.message);
+      showError("Failed to move batch: " + err.message);
     } finally {
       setMoving(false);
     }
@@ -2119,6 +2385,18 @@ function BatchDetailModal({ batch, vessels, onClose, onMoveSuccess }) {
           </div>
         </div>
 
+        {gcalUrl && (
+          <a
+            href={gcalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded hover:bg-slate-50 text-slate-700 font-medium"
+            title="Opens Google Calendar with this batch filled in — click Save there"
+          >
+            📅 Add to Google Calendar
+          </a>
+        )}
+
         {!batch.is_fixed && (
           <div className="mt-4 pt-3 border-t border-slate-100">
             <h4 className="font-bold text-slate-700 mb-2">Reschedule / Move Batch</h4>
@@ -2136,12 +2414,13 @@ function BatchDetailModal({ batch, vessels, onClose, onMoveSuccess }) {
                 </select>
               </div>
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Start Min from 00:00</label>
+                <label className="block text-slate-500 font-semibold mb-1">Start date &amp; time</label>
                 <input
-                  type="number"
-                  step="15"
-                  value={startMin}
-                  onChange={e => setStartMin(e.target.value)}
+                  type="datetime-local"
+                  step="600"
+                  min={planStart}
+                  value={startAt}
+                  onChange={e => setStartAt(e.target.value)}
                   className="w-full"
                 />
               </div>
@@ -2179,28 +2458,26 @@ if (rootElement) {
 
 
 // Batch Edit Modal (Full CRUD like Vessels and Orders)
-function EditBatchModal({ batch, vessels, orders, onClose, onSuccess, onDelete }) {
+function EditBatchModal({ batch, vessels, orders, planStart, onClose, onSuccess, onDelete }) {
   const [order, setOrder] = useState(batch.order || "");
   const [shade, setShade] = useState(batch.shade || "");
   const [vessel, setVessel] = useState(batch.vessel || "");
   const [batchNo, setBatchNo] = useState(batch.batch_no || 1);
   const [batchKg, setBatchKg] = useState(batch.batch_kg || 100);
-  const [startMin, setStartMin] = useState(batch.start_minutes || 0);
+  // Real date & time picker; converted to minutes from the plan's day 0 when saving
+  const [startAt, setStartAt] = useState(batch.start_iso || "");
   const [durMin, setDurMin] = useState(batch.duration_minutes || 60);
   const [washBefore, setWashBefore] = useState(batch.wash_before || "-");
   const [isFixed, setIsFixed] = useState(Boolean(batch.is_fixed));
   const [submitting, setSubmitting] = useState(false);
   const [deleting, setDeleting] = useState(false);
-
-  const formatMinToTime = (mins) => {
-    const h = Math.floor(mins / 60) % 24;
-    const m = mins % 60;
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-  };
+  const gcalUrl = googleCalendarUrl(batch);
+  const startDate = parseLocal(startAt);
+  const endLabel = startDate ? fmtDateTime(new Date(startDate.getTime() + Number(durMin || 0) * 60000)) : "-";
 
   const handleOrderChange = (newOrder) => {
     setOrder(newOrder);
-    const ordObj = (orders || []).find(o => String(o.order_no) === String(newOrder) || String(o.id) === String(newOrder));
+    const ordObj = (orders || []).find(o => String(o.order_no) === String(newOrder));
     if (ordObj && ordObj.shade) {
       setShade(ordObj.shade);
     }
@@ -2208,6 +2485,10 @@ function EditBatchModal({ batch, vessels, orders, onClose, onSuccess, onDelete }
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const day0 = parseLocal(planStart);
+    if (!day0 || !startDate) { showError("Pick a valid start date and time"); return; }
+    const startMin = Math.round((startDate.getTime() - day0.getTime()) / 60000);
+    if (startMin < 0) { showError("The start can't be before the plan starts (" + fmtDateTime(day0) + ")"); return; }
     try {
       setSubmitting(true);
       const res = await fetch(`/api/vessel-planning/batch/${batch.id}`, {
@@ -2219,32 +2500,34 @@ function EditBatchModal({ batch, vessels, orders, onClose, onSuccess, onDelete }
           vessel: vessel.trim(),
           batch_no: Number(batchNo),
           batch_kg: Number(batchKg),
-          start_minutes: Number(startMin),
+          start_minutes: startMin,
           duration_minutes: Number(durMin),
           wash_before: washBefore,
           is_fixed: Boolean(isFixed)
         })
       });
-      if (!res.ok) throw new Error("Failed to update batch");
-      onSuccess(`Batch #${batchNo} updated successfully!`);
+      if (!res.ok) throw new Error(await apiError(res, "Request rejected"));
+      const okBody = await res.json().catch(() => ({}));
+      onSuccess(okBody.message || `Batch #${batchNo} updated successfully!`);
     } catch (err) {
-      alert("Error updating batch: " + err.message);
+      showError("Error updating batch: " + err.message);
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!confirm(`Are you sure you want to delete batch #${batch.batch_no} (Order ${batch.order})?`)) return;
+    if (!(await askConfirm(`Delete batch #${batch.batch_no} of ${batch.order}?`))) return;
     try {
       setDeleting(true);
       const res = await fetch(`/api/vessel-planning/batch/${batch.id}`, {
         method: "DELETE"
       });
-      if (!res.ok) throw new Error("Failed to delete batch");
-      onDelete(`Batch #${batch.batch_no} deleted successfully.`);
+      if (!res.ok) throw new Error(await apiError(res, "Request rejected"));
+      const okBody = await res.json().catch(() => ({}));
+      onDelete(okBody.message || `Batch #${batch.batch_no} deleted.`);
     } catch (err) {
-      alert("Error deleting batch: " + err.message);
+      showError("Error deleting batch: " + err.message);
     } finally {
       setDeleting(false);
     }
@@ -2256,7 +2539,7 @@ function EditBatchModal({ batch, vessels, orders, onClose, onSuccess, onDelete }
         <div className="flex items-center justify-between pb-3 border-b border-slate-100">
           <div>
             <h3 className="font-bold text-sm text-slate-800">Edit Batch #{batch.batch_no}</h3>
-            <span className="text-[11px] text-slate-400 font-mono">ID: #{batch.id} • Order {batch.order}</span>
+            <span className="text-[11px] text-slate-400 font-mono">ID: #{batch.id} • {batch.order}</span>
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-base">&times;</button>
         </div>
@@ -2265,13 +2548,16 @@ function EditBatchModal({ batch, vessels, orders, onClose, onSuccess, onDelete }
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-slate-500 font-semibold mb-1">Order</label>
-              <input
-                type="text"
+              <select
                 required
                 value={order}
                 onChange={e => handleOrderChange(e.target.value)}
-                className="w-full font-bold uppercase"
-              />
+                className="w-full font-bold"
+              >
+                {(orders || []).map(o => (
+                  <option key={o.id} value={o.order_no}>{o.order_no} — {o.shade}</option>
+                ))}
+              </select>
             </div>
             <div>
               <label className="block text-slate-500 font-semibold mb-1">Batch Number</label>
@@ -2326,17 +2612,14 @@ function EditBatchModal({ batch, vessels, orders, onClose, onSuccess, onDelete }
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-slate-500 font-semibold mb-1">
-                Start Time <span className="text-blue-600 font-mono font-bold">({formatMinToTime(startMin)})</span>
-              </label>
+              <label className="block text-slate-500 font-semibold mb-1">Start date &amp; time</label>
               <input
-                type="number"
-                min="0"
-                max="1440"
-                step="15"
+                type="datetime-local"
+                step="600"
+                min={planStart}
                 required
-                value={startMin}
-                onChange={e => setStartMin(e.target.value)}
+                value={startAt}
+                onChange={e => setStartAt(e.target.value)}
                 className="w-full font-mono"
               />
             </div>
@@ -2344,13 +2627,14 @@ function EditBatchModal({ batch, vessels, orders, onClose, onSuccess, onDelete }
               <label className="block text-slate-500 font-semibold mb-1">Duration (minutes)</label>
               <input
                 type="number"
-                min="15"
-                step="15"
+                min="10"
+                step="10"
                 required
                 value={durMin}
                 onChange={e => setDurMin(e.target.value)}
                 className="w-full font-mono"
               />
+              <span className="text-[10px] text-slate-400">Ends {endLabel}</span>
             </div>
           </div>
 
@@ -2380,6 +2664,18 @@ function EditBatchModal({ batch, vessels, orders, onClose, onSuccess, onDelete }
               </label>
             </div>
           </div>
+
+          {gcalUrl && (
+            <a
+              href={gcalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded hover:bg-slate-50 text-slate-700 font-medium"
+              title="Opens Google Calendar with this batch filled in — click Save there"
+            >
+              📅 Add to Google Calendar
+            </a>
+          )}
 
           <div className="flex items-center justify-between pt-4 border-t border-slate-100 mt-4">
             <button
