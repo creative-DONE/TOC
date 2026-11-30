@@ -166,24 +166,40 @@ body {
   position: relative;
 }
 
-/* Actual execution strip under the planned blocks (run = green, downtime = orange) */
-.gantt-exec-strip {
+/* Actual execution: labelled order boxes in a lane below the planned blocks.
+   Only vessels with recorded executions get the taller row. */
+.gantt-row.gantt-row-exec {
+  min-height: 92px;
+}
+.gantt-exec-box {
   position: absolute;
-  bottom: 2px;
-  height: 7px;
-  border-radius: 2px;
-  z-index: 12;
+  top: 47px;
+  height: 40px;
+  box-sizing: border-box;
+  border: 1.5px solid;
+  border-radius: 6px;
+  padding: 2px 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  font-size: 11px;
+  line-height: 1.2;
+  z-index: 5; /* below the pinned vessel column (z-index 10) so boxes slide under it when scrolled */
+  cursor: default;
 }
-.gantt-exec-run { background-color: #16A34A; }
-.gantt-exec-down {
-  background-image: repeating-linear-gradient(45deg, #F97316 0 3px, #FED7AA 3px 6px);
-}
-.gantt-exec-open { opacity: 0.75; }
+.gantt-exec-box .exec-order { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
+.gantt-exec-box .exec-status { font-size: 10px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.gantt-exec-running { background-color: #DCFCE7; border-color: #16A34A; color: #14532D; }
+.gantt-exec-paused { background-color: #FFEDD5; border-color: #EA580C; color: #7C2D12; }
+.gantt-exec-completed { background-color: #DBEAFE; border-color: #2563EB; color: #1E3A8A; }
+.gantt-exec-open { border-style: dashed; } /* still growing (current run or current pause) */
 
 .gantt-batch-block {
   position: absolute;
   top: 3px;
-  bottom: 12px; /* leaves room for the actual-execution strip */
+  height: 39px; /* fixed height: the execution lane sits below in taller rows */
   border-radius: 6px;
   font-size: 11px;
   display: flex;

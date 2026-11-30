@@ -1566,8 +1566,9 @@ function App() {
             <div className="divide-y divide-slate-100">
               {(data?.vessels || []).map(v => {
                 const vesselBatches = (data?.batches || []).filter(b => b.vessel === v.code);
+                const vesselExecutions = (tracking?.executions || []).filter(ex => ex.vessel === v.code);
                 return (
-                  <div key={v.code} className="gantt-row">
+                  <div key={v.code} className={`gantt-row ${vesselExecutions.length ? "gantt-row-exec" : ""}`}>
                     {/* Left Vessel Header Cell */}
                     <div className="gantt-vessel-cell">
                       <div>
@@ -1590,9 +1591,10 @@ function App() {
                       {showTrack && (
                         <div className="absolute top-0 bottom-0 w-[2px] bg-red-600 z-[16] pointer-events-none" style={{ left: `${trackMin * pxPerMin}px` }} />
                       )}
-                      {/* Actual execution on this vessel: run periods (green) and downtime (orange)
-                          drawn in a strip under the planned blocks; the plan itself is untouched */}
-                      {(tracking?.executions || []).filter(ex => ex.vessel === v.code).map(ex => {
+                      {/* Actual execution on this vessel: one labelled box per run period and per
+                          downtime period, in a lane below the planned blocks (plan untouched).
+                          Box colour follows the status: running green, paused orange, completed blue. */}
+                      {vesselExecutions.map(ex => {
                         const parts = [];
                         ex.segments.forEach((s, i) => {
                           const sMs = Date.parse(s.started_at);
@@ -1600,7 +1602,7 @@ function App() {
                           if (i > 0 && ex.segments[i - 1].stopped_at) {
                             parts.push({ kind: "down", from: Date.parse(ex.segments[i - 1].stopped_at), to: sMs });
                           }
-                          parts.push({ kind: "run", from: sMs, to: eMs, restart: s.is_restart });
+                          parts.push({ kind: "run", from: sMs, to: eMs, restart: s.is_restart, open: !s.stopped_at });
                         });
                         const last = ex.segments[ex.segments.length - 1];
                         if (ex.status === "PAUSED" && last?.stopped_at) {
@@ -1609,13 +1611,36 @@ function App() {
                         return parts.map((p, i) => {
                           const l = minFromUtc(p.from) * pxPerMin;
                           const w = Math.max(2, (p.to - p.from) / 60000 * pxPerMin);
+                          const dur = fmtDuration((p.to - p.from) / 60000);
+                          let tone, statusText;
+                          if (p.kind === "down") {
+                            tone = "paused";
+                            statusText = p.open ? `Paused · ${dur}` : `Paused ${dur}`;
+                          } else if (ex.status === "COMPLETED") {
+                            tone = "completed";
+                            statusText = `Completed · ${dur}`;
+                          } else if (p.open) {
+                            tone = "running";
+                            statusText = `${p.restart ? "Running (restarted)" : "Running"} · ${dur}`;
+                          } else {
+                            tone = "running";
+                            statusText = `Ran ${dur}`;
+                          }
+                          const showText = w >= 44;
                           return (
                             <div
                               key={`${ex.batch_uid}-${i}`}
-                              className={`gantt-exec-strip ${p.kind === "run" ? "gantt-exec-run" : "gantt-exec-down"} ${p.open ? "gantt-exec-open" : ""}`}
-                              style={{ left: `${l}px`, width: `${w}px` }}
-                              title={`${ex.order_no} #${ex.batch_no}: ${p.kind === "run" ? (p.restart ? "running after restart" : "running") : "downtime"} ${fmtISTTime(p.from)} – ${p.to === nowMs ? "now" : fmtISTTime(p.to)} (${fmtDuration((p.to - p.from) / 60000)})`}
-                            />
+                              className={`gantt-exec-box gantt-exec-${tone} ${p.open ? "gantt-exec-open" : ""}`}
+                              style={{ left: `${l}px`, width: `${w}px`, padding: showText ? undefined : 0 }}
+                              title={`${ex.order_no} #${ex.batch_no} on ${ex.vessel} — ${statusText} · ${fmtISTTime(p.from)} – ${p.open ? "now" : fmtISTTime(p.to)}`}
+                            >
+                              {showText && (
+                                <>
+                                  <span className="exec-order">{ex.order_no}</span>
+                                  <span className="exec-status">{statusText}</span>
+                                </>
+                              )}
+                            </div>
                           );
                         });
                       })}
@@ -1789,9 +1814,10 @@ function App() {
                 <span>Batch running / paused / completed</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-5 h-[7px] rounded-sm gantt-exec-run"></span>
-                <span className="w-5 h-[7px] rounded-sm gantt-exec-down"></span>
-                <span>Actual running time / downtime (under the planned block)</span>
+                <span className="w-5 h-3 rounded border gantt-exec-running"></span>
+                <span className="w-5 h-3 rounded border gantt-exec-paused"></span>
+                <span className="w-5 h-3 rounded border gantt-exec-completed"></span>
+                <span>Actual production boxes: running / paused (downtime) / completed — dashed edge = still in progress</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="text-red-600 font-bold">Order N ⚠</span>
