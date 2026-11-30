@@ -236,7 +236,17 @@ function App() {
     setConfirmState(prev => { if (prev) prev.resolve(yes); return null; });
   };
 
-  // Save the shared stock pool (on Enter / leaving the box); every order's stock updates
+  const stockFocusedRef = useRef(false);
+  // Auto-save the stock box a moment after typing stops (Enter / clicking away saves at once)
+  useEffect(() => {
+    if (!data) return;
+    const val = parseFloat(materialStock);
+    if (isNaN(val) || val < 0 || val === Number(data?.config?.material_stock_kg ?? 0)) return;
+    const t = setTimeout(() => { handleSaveStock(); }, 800);
+    return () => clearTimeout(t);
+  }, [materialStock]);
+
+  // Save the shared stock pool; every order's stock updates
   const handleSaveStock = async () => {
     const val = parseFloat(materialStock);
     const current = Number(data?.config?.material_stock_kg ?? 0);
@@ -273,7 +283,8 @@ function App() {
         setSafetyBufferHrs(json.config.safety_buffer_hrs ?? 4);
         setOverdueNewDueDays(json.config.overdue_new_due_days ?? 0);
         setScheduleShown(json.config.schedule_shown || "Optimised (fewest batches)");
-        setMaterialStock(String(json.config.material_stock_kg ?? 0));
+        // Don't overwrite the stock box while the user is typing in it
+        if (!stockFocusedRef.current) setMaterialStock(String(json.config.material_stock_kg ?? 0));
       }
     } catch (err) {
       console.error("Failed to load vessel planning data:", err);
@@ -453,16 +464,35 @@ function App() {
     }
   };
 
+  // Orders with their share of the stock pool recalculated from the value in the stock box,
+  // so every order's available stock updates while you type (same rule as the server:
+  // Order 1 takes what it needs first, each next order gets what is left).
+  const liveOrders = useMemo(() => {
+    const orders = data?.orders || [];
+    const typed = parseFloat(materialStock);
+    if (isNaN(typed) || typed < 0) return orders;
+    let pool = Math.round(typed * 100) / 100;
+    return orders.map(o => {
+      const need = Math.max(0, Number(o.order_qty) || 0);
+      const used = Math.min(need, pool);
+      const available = pool;
+      pool = Math.round((pool - used) * 100) / 100;
+      const short = Math.round((need - used) * 100) / 100;
+      return { ...o, stock_available_kg: available, stock_used_kg: Math.round(used * 100) / 100,
+               stock_left_kg: pool, stock_short_kg: short, stock_short: short > 0 };
+    });
+  }, [data, materialStock]);
+
   // Filtered orders for Orders table
   const filteredOrders = useMemo(() => {
     if (!data || !data.orders) return [];
-    if (!appliedOrderSearch.trim()) return data.orders;
+    if (!appliedOrderSearch.trim()) return liveOrders;
     const term = appliedOrderSearch.toLowerCase();
-    return data.orders.filter(o =>
+    return liveOrders.filter(o =>
       orderMatches(o.order_no, term) ||
       (o.shade && o.shade.toLowerCase().includes(term))
     );
-  }, [data, appliedOrderSearch]);
+  }, [data, liveOrders, appliedOrderSearch]);
 
   // Paginated orders (10 per page)
   const ordersPerPage = 10;
@@ -477,8 +507,8 @@ function App() {
   const currentSummaryPageData = useMemo(() => {
     if (!data || !data.orders) return [];
     const start = (summaryPage - 1) * ordersPerPage;
-    return data.orders.slice(start, start + ordersPerPage);
-  }, [data, summaryPage]);
+    return liveOrders.slice(start, start + ordersPerPage);
+  }, [data, liveOrders, summaryPage]);
 
   // Filtered batches for Batch Schedule table
   const filteredBatches = useMemo(() => {
@@ -578,10 +608,10 @@ function App() {
   // Order lookup by number (for the red "not enough stock" order labels)
   const orderByNo = useMemo(() => {
     const map = {};
-    (data?.orders || []).forEach(o => { map[o.order_no] = o; });
+    liveOrders.forEach(o => { map[o.order_no] = o; });
     return map;
-  }, [data]);
-  const shortStockCount = (data?.orders || []).filter(o => o.stock_short).length;
+  }, [liveOrders]);
+  const shortStockCount = liveOrders.filter(o => o.stock_short).length;
 
   // Next free "Order N" number, used to pre-fill the Add order form
   const nextOrderNo = useMemo(() => {
@@ -785,16 +815,17 @@ function App() {
                 step="1"
                 value={materialStock}
                 onChange={e => setMaterialStock(e.target.value)}
-                onBlur={handleSaveStock}
+                onFocus={() => { stockFocusedRef.current = true; }}
+                onBlur={() => { stockFocusedRef.current = false; handleSaveStock(); }}
                 onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
                 className="w-40 text-xs font-semibold"
-                title="Press Enter or click away to save"
+                title="Orders update as you type; saved automatically"
               />
             </div>
             <p className="text-[11px] text-slate-500 pb-1">
               Used in order sequence: Order 1 takes what it needs first, the next order gets what is left.
               {data?.orders?.length > 0 && (
-                <> Left after all orders: <span className="font-semibold">{data.orders[data.orders.length - 1].stock_left_kg} kg</span>.</>
+                <> Left after all orders: <span className="font-semibold">{liveOrders[liveOrders.length - 1].stock_left_kg} kg</span>.</>
               )}
               {shortStockCount > 0 && (
                 <span className="text-red-600 font-semibold"> {shortStockCount} order(s) don't have enough.</span>
