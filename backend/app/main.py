@@ -13,7 +13,8 @@ from app.models import *
 
 # Import routers
 from app.routers import (
-    dashboard, orders, machines, materials, manpower, schedule, simulation, disruptions, reports, vessel_planning
+    dashboard, orders, machines, materials, manpower, schedule, simulation, disruptions, reports, vessel_planning,
+    tracking
 )
 
 # Initialize database schema
@@ -45,6 +46,7 @@ app.include_router(simulation.router)
 app.include_router(disruptions.router)
 app.include_router(reports.router)
 app.include_router(vessel_planning.router)
+app.include_router(tracking.router)
 
 # Mount static files
 STATIC_DIR = Path(__file__).resolve().parent / "static"

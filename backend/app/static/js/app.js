@@ -83,6 +83,128 @@ function OrderNo({ orderNo, order, className = "" }) {
   );
 }
 
+// ---- Factory time (Asia/Kolkata, UTC+05:30, no daylight saving) for production tracking ----
+const IST_TZ = "Asia/Kolkata";
+const IST_OFFSET_MIN = 330;
+// Plan day-0 ("YYYY-MM-DDTHH:MM", factory time) as a UTC timestamp in ms
+function planStartUtcMs(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(iso || ""));
+  if (!m) return null;
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - IST_OFFSET_MIN * 60000;
+}
+const fmtISTTime = (ms) => new Date(ms).toLocaleTimeString("en-GB", { timeZone: IST_TZ, hour12: false });
+const fmtISTDateTime = (ms) => new Date(ms).toLocaleString("en-GB", {
+  timeZone: IST_TZ, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+});
+function fmtDuration(min) {
+  if (min == null || isNaN(min)) return "-";
+  const neg = min < 0; let m = Math.round(Math.abs(min));
+  const h = Math.floor(m / 60); m = m % 60;
+  return `${neg ? "-" : ""}${h ? `${h} h ` : ""}${h ? String(m).padStart(2, "0") : m} m`;
+}
+const EXEC_STYLE = {
+  RUNNING: { dot: "#16A34A", chip: "bg-emerald-50 text-emerald-700 border-emerald-300", label: "Running" },
+  PAUSED: { dot: "#EA580C", chip: "bg-orange-50 text-orange-700 border-orange-300", label: "Paused" },
+  COMPLETED: { dot: "#2563EB", chip: "bg-blue-50 text-blue-700 border-blue-300", label: "Completed" },
+};
+
+// Start / Stop / Restart / Complete controls for one batch's actual execution.
+// Independent of the main production clock.
+function ExecutionControls({ batch, execution, onAction, busy, compact = false }) {
+  const status = execution?.status || "NOT_STARTED";
+  const uid = batch?.uid;
+  if (!uid) return null;
+  const btn = "px-2 py-0.5 rounded border text-[11px] font-semibold disabled:opacity-40 cursor-pointer";
+  const start = status === "NOT_STARTED" || status === "PAUSED";
+  return (
+    <div className={`flex items-center gap-1.5 ${compact ? "" : "flex-wrap"}`} onClick={e => e.stopPropagation()}>
+      {status !== "NOT_STARTED" && (
+        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${EXEC_STYLE[status].chip}`}>
+          {EXEC_STYLE[status].label.toUpperCase()}
+        </span>
+      )}
+      {start && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onAction(`batch/${uid}/start`, status === "PAUSED"
+            ? `${batch.order} on ${batch.vessel} restarted` : `${batch.order} on ${batch.vessel} started`)}
+          className={`${btn} bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700`}
+          title={status === "PAUSED" ? "Restart (the pause is recorded as downtime)" : "Start actual production of this batch"}
+        >
+          ▶ {status === "PAUSED" ? "Restart" : "Start"}
+        </button>
+      )}
+      {status === "RUNNING" && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onAction(`batch/${uid}/stop`, `${batch.order} on ${batch.vessel} paused`)}
+          className={`${btn} bg-orange-500 hover:bg-orange-600 text-white border-orange-600`}
+          title="Pause this batch only (other vessels keep running)"
+        >
+          ■ Stop
+        </button>
+      )}
+      {(status === "RUNNING" || status === "PAUSED") && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onAction(`batch/${uid}/complete`, `${batch.order} on ${batch.vessel} completed`)}
+          className={`${btn} bg-white hover:bg-blue-50 text-blue-700 border-blue-300`}
+          title="Mark this batch as finished"
+        >
+          ✓ Complete
+        </button>
+      )}
+    </div>
+  );
+}
+
+// Execution history and figures for one batch (shown in the batch detail / edit windows)
+function ExecutionPanel({ batch, execution, onAction, busy }) {
+  const m = execution?.metrics;
+  return (
+    <div className="mt-3 p-3 rounded border border-slate-200 bg-slate-50/60 text-xs">
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <h4 className="font-bold text-slate-700">Actual production</h4>
+        <ExecutionControls batch={batch} execution={execution} onAction={onAction} busy={busy} />
+      </div>
+      {!execution ? (
+        <p className="text-slate-500">Not started yet. Click Start when this batch actually begins on {batch.vessel}.</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-3 gap-2 text-[11px]">
+            <div>Running: <b>{fmtDuration(m.running_min)}</b></div>
+            <div>Downtime: <b className="text-orange-700">{fmtDuration(m.downtime_min)}</b></div>
+            <div>Interruptions: <b>{m.interruptions}</b></div>
+            <div>Planned: <b>{fmtDuration(m.planned_min)}</b></div>
+            <div>Actual vs planned: <b className={m.variance_min > 0 ? "text-red-600" : ""}>{m.variance_min > 0 ? "+" : ""}{fmtDuration(m.variance_min)}</b></div>
+            <div>Progress: <b>{m.progress_pct != null ? `${m.progress_pct}%` : "-"}</b></div>
+          </div>
+          <div className="mt-2 text-[11px] text-slate-600">
+            {execution.completed_at
+              ? <>Completed: <b>{fmtISTDateTime(Date.parse(execution.completed_at))}</b></>
+              : m.estimated_completion_utc
+                ? <>Expected to finish: <b>{fmtISTDateTime(Date.parse(m.estimated_completion_utc))}</b> (if it keeps running)</>
+                : <>Paused for {fmtDuration(m.current_pause_min)}</>}
+          </div>
+          <ol className="mt-2 space-y-0.5 text-[11px] text-slate-600 max-h-28 overflow-y-auto">
+            {execution.segments.map((s, i) => (
+              <li key={i}>
+                {s.is_restart && <span className="text-orange-700">Downtime {fmtDuration(s.downtime_before_min)} → </span>}
+                <b>{s.is_restart ? "Restarted" : "Started"}</b> {fmtISTDateTime(Date.parse(s.started_at))}
+                {s.stopped_at && <> · <b>{s.stop_reason === "complete" ? "Completed" : "Stopped"}</b> {fmtISTDateTime(Date.parse(s.stopped_at))}</>}
+              </li>
+            ))}
+          </ol>
+          <p className="mt-1 text-[10px] text-slate-400">Times in Asia/Kolkata. The planned slot on the Gantt is not changed.</p>
+        </>
+      )}
+    </div>
+  );
+}
+
 // One-click "Add to Google Calendar" link for a single batch (opens Google's event form)
 function googleCalendarUrl(batch) {
   const s = parseLocal(batch.start_iso), e = parseLocal(batch.end_iso);
@@ -217,9 +339,57 @@ function App() {
   const [scheduleShown, setScheduleShown] = useState("Optimised (fewest batches)");
 
   const [loggedAt] = useState(() => new Date().toLocaleString("en-GB", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", ""));
-  // Ticks every minute so the Gantt's "now" line stays accurate
+  // ---- Production tracking (main clock + per-batch execution), stored on the server ----
+  const [tracking, setTracking] = useState(null);
+  const [trackingBusy, setTrackingBusy] = useState(false);
+  const clockOffsetRef = useRef(0); // server time minus browser time (ms): never trust the browser clock alone
   const [nowTick, setNowTick] = useState(() => new Date());
-  useEffect(() => { const t = setInterval(() => setNowTick(new Date()), 60000); return () => clearInterval(t); }, []);
+  const applyTracking = (json, t0, t1) => {
+    if (json && json.server_now_utc) {
+      // Correct for network delay by comparing against the middle of the request
+      clockOffsetRef.current = Date.parse(json.server_now_utc) - (t0 + t1) / 2;
+    }
+    setTracking(json);
+    setNowTick(new Date(Date.now() + clockOffsetRef.current));
+  };
+  const fetchTracking = async () => {
+    try {
+      const t0 = Date.now();
+      const res = await fetch("/api/vessel-planning/tracking");
+      if (!res.ok) return;
+      const json = await res.json();
+      applyTracking(json, t0, Date.now());
+    } catch (e) { /* keep last known state; next sync retries */ }
+  };
+  const trackingAction = async (path, okMsg) => {
+    if (trackingBusy) return null; // ignore double clicks while a request is in flight
+    setTrackingBusy(true);
+    try {
+      const t0 = Date.now();
+      const res = await fetch(`/api/vessel-planning/tracking/${path}`, { method: "POST" });
+      if (!res.ok) throw new Error(await apiError(res, "Tracking update failed"));
+      const json = await res.json();
+      applyTracking(json, t0, Date.now());
+      if (okMsg) showToast(okMsg);
+      return json;
+    } catch (err) {
+      showToast(err.message, "error");
+      return null;
+    } finally {
+      setTrackingBusy(false);
+    }
+  };
+  // ONE live timer for the whole page: ticks every second with server-corrected time and
+  // re-syncs with the server every 60 s (so the line doesn't drift and other users' changes show)
+  useEffect(() => {
+    fetchTracking();
+    let n = 0;
+    const t = setInterval(() => {
+      setNowTick(new Date(Date.now() + clockOffsetRef.current));
+      if (++n % 60 === 0) fetchTracking();
+    }, 1000);
+    return () => clearInterval(t);
+  }, []);
   const toastTimerRef = useRef(null);
   const ganttScrollRef = useRef(null);
   const showToast = (msg, type = "success") => {
@@ -547,7 +717,15 @@ function App() {
   const PLAN_START = parseLocal(data?.plan_start) || (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; })();
   const minutesFromPlanStart = (d) => Math.round((d.getTime() - PLAN_START.getTime()) / 60000);
   const lastBatchEndMin = Math.max(0, ...((data?.batches || []).map(b => (b.start_minutes || 0) + (b.duration_minutes || 0))));
-  const ganttDays = Math.max(1, Math.ceil(lastBatchEndMin / 1440));
+  // The timeline also reaches the current time and every recorded execution, so the
+  // production line and actual-run strips are never cut off (even if the plan is older)
+  const _planStartUtc = planStartUtcMs(data?.plan_start);
+  const _trackingEndMin = _planStartUtc == null ? 0 : Math.max(
+    (nowTick.getTime() - _planStartUtc) / 60000 + 60,
+    ...((tracking?.executions || []).flatMap(ex => ex.segments.map(s =>
+      ((s.stopped_at ? Date.parse(s.stopped_at) : nowTick.getTime()) - _planStartUtc) / 60000)))
+  );
+  const ganttDays = Math.max(1, Math.ceil(Math.max(lastBatchEndMin, _trackingEndMin) / 1440));
   const totalTimelineMinutes = ganttDays * 1440;
   const dayLabels = Array.from({ length: ganttDays }, (_, d) => {
     const dt = new Date(PLAN_START.getTime() + d * 86400000);
@@ -575,9 +753,27 @@ function App() {
       "linear-gradient(to right, #CBD5E1 1px, transparent 1px), linear-gradient(to right, #EEF2F7 1px, transparent 1px)",
     backgroundSize: `${60 * pxPerMin}px 100%, ${minorStep * pxPerMin}px 100%`,
   };
-  // Red "now" line, and the due date (end of the due day) of the clicked/highlighted order
-  const nowMin = minutesFromPlanStart(nowTick);
+  // Tracking line positions. Plan times are factory time (Asia/Kolkata); tracking
+  // timestamps are UTC from the server, converted here so both share one time axis.
+  const planStartUtc = planStartUtcMs(data?.plan_start) ?? PLAN_START.getTime();
+  const minFromUtc = (ms) => (ms - planStartUtc) / 60000;
+  const nowMs = nowTick.getTime();
+  const nowMin = minFromUtc(nowMs);                         // real current time (grey line)
   const showNow = nowMin >= 0 && nowMin <= totalTimelineMinutes;
+  const clock = tracking?.clock || null;
+  const clockRunning = clock?.status === "RUNNING";
+  // Main production clock: live while RUNNING, frozen at the stop time when STOPPED
+  const trackMs = clockRunning ? nowMs : (clock?.stopped_at ? Date.parse(clock.stopped_at) : null);
+  const trackMin = trackMs != null ? minFromUtc(trackMs) : null;
+  const showTrack = trackMin != null && trackMin >= 0 && trackMin <= totalTimelineMinutes;
+  const execByUid = {};
+  (tracking?.executions || []).forEach(ex => { execByUid[ex.batch_uid] = ex; });
+  // When the production clock (re)starts or stops, bring its line into view
+  useEffect(() => {
+    const el = ganttScrollRef.current;
+    if (el && trackMin != null) el.scrollLeft = Math.max(0, trackMin * pxPerMin - el.clientWidth / 2);
+  }, [clock?.session_id, clock?.status]);
+  // Due date (end of the due day) of the clicked/highlighted order
   const highlightedOrderObj = highlightedOrder ? (data?.orders || []).find(o => o.order_no === highlightedOrder) : null;
   const highlightedDue = highlightedOrderObj ? parseLocal(highlightedOrderObj.due_iso) : null;
   const dueMin = highlightedDue ? minutesFromPlanStart(new Date(highlightedDue.getTime() + 86400000)) : null;
@@ -1177,7 +1373,41 @@ function App() {
         <div className="mt-8">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2">
             <div>
-              <h2 className="text-base font-bold text-slate-900">Gantt chart</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900">Gantt chart</h2>
+                {/* Overall production clock: independent of the individual vessels */}
+                <div className="flex items-center gap-1.5 ml-1">
+                  <button
+                    onClick={() => trackingAction("clock/start", "Production clock started")}
+                    disabled={clockRunning || trackingBusy || !tracking}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed shadow-xs"
+                    title="Start the live production line from the exact current time"
+                  >
+                    ▶ START
+                  </button>
+                  <button
+                    onClick={() => trackingAction("clock/stop", "Production clock stopped")}
+                    disabled={!clockRunning || trackingBusy || !tracking}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed shadow-xs"
+                    title="Stop and freeze the production line at the exact current time"
+                  >
+                    ■ STOP
+                  </button>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      clockRunning ? "bg-emerald-50 text-emerald-700 border-emerald-300" : "bg-slate-100 text-slate-600 border-slate-300"
+                    }`}
+                  >
+                    {clockRunning && <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1 animate-pulse align-middle"></span>}
+                    {clockRunning ? "RUNNING" : "STOPPED"}
+                  </span>
+                  {trackMs != null && (
+                    <span className="text-[11px] font-mono text-slate-600" title="Production clock (Asia/Kolkata)">
+                      {clockRunning ? "since " + fmtISTDateTime(Date.parse(clock.started_at)) : "stopped at " + fmtISTDateTime(trackMs)}
+                    </span>
+                  )}
+                </div>
+              </div>
               <p className="text-xs text-slate-500">
                 {data?.batches?.length ?? 0} batches ({fixedCount} fixed) on {data?.vessels?.length ?? 0} vessels, {ganttHours} h
               </p>
@@ -1261,7 +1491,12 @@ function App() {
             </div>
           </div>
           <p className="text-[11px] text-slate-400 mb-2">
-            Plan starts {fmtDateTime(PLAN_START)} · Now: {fmtDateTime(nowTick)}
+            Plan starts {fmtDateTime(PLAN_START)} · Now: <span className="font-mono">{fmtISTDateTime(nowMs)}</span> IST
+            {tracking?.time && (
+              <span title={`Clock offset ${tracking.time.offset_ms} ms${tracking.time.last_sync_utc ? `, last checked ${tracking.time.last_sync_utc}` : ""}`}>
+                {" "}({tracking.time.source === "google" ? "synced with Google time" : "server time"})
+              </span>
+            )}
             {highlightedOrderObj && (
               <> · <span className="text-red-600 font-medium">
                 {highlightedOrderObj.order_no} due {highlightedOrderObj.due_date}
@@ -1292,9 +1527,16 @@ function App() {
                       <span className="sticky left-[148px]">{label}</span>
                     </div>
                   ))}
-                  {showNow && (
-                    <div className="absolute top-0 bottom-0 w-[2px] bg-red-500 z-[15]" style={{ left: `${nowMin * pxPerMin}px` }}>
-                      <span className="absolute top-[4px] left-[4px] bg-red-500 text-white text-[9px] font-bold px-1 rounded-sm whitespace-nowrap">Now {fmtClock(nowMin)}</span>
+                  {showNow && !clockRunning && (
+                    <div className="absolute top-0 bottom-0 w-px bg-slate-400 z-[14]" style={{ left: `${nowMin * pxPerMin}px` }}>
+                      <span className="absolute top-[4px] left-[3px] text-slate-500 text-[9px] font-semibold whitespace-nowrap">now</span>
+                    </div>
+                  )}
+                  {showTrack && (
+                    <div className="absolute top-0 bottom-0 w-[2px] bg-red-600 z-[16]" style={{ left: `${trackMin * pxPerMin}px` }}>
+                      <span className="absolute top-[4px] left-[4px] bg-red-600 text-white text-[9px] font-bold px-1 rounded-sm whitespace-nowrap font-mono">
+                        {clockRunning ? "▶ " : "■ "}{fmtISTTime(trackMs)}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -1310,8 +1552,11 @@ function App() {
                       {tick.label}
                     </div>
                   ))}
-                  {showNow && (
-                    <div className="absolute top-0 bottom-0 w-[2px] bg-red-500 z-[15]" style={{ left: `${nowMin * pxPerMin}px` }} />
+                  {showNow && !clockRunning && (
+                    <div className="absolute top-0 bottom-0 w-px bg-slate-400 z-[14]" style={{ left: `${nowMin * pxPerMin}px` }} />
+                  )}
+                  {showTrack && (
+                    <div className="absolute top-0 bottom-0 w-[2px] bg-red-600 z-[16]" style={{ left: `${trackMin * pxPerMin}px` }} />
                   )}
                 </div>
               </div>
@@ -1339,9 +1584,41 @@ function App() {
                       className="gantt-timeline-area"
                       style={{ width: `${timelinePixelWidth}px`, minWidth: `${timelinePixelWidth}px`, ...gridStyle }}
                     >
-                      {showNow && (
-                        <div className="absolute top-0 bottom-0 w-[2px] bg-red-500 z-[15] pointer-events-none" style={{ left: `${nowMin * pxPerMin}px` }} />
+                      {showNow && !clockRunning && (
+                        <div className="absolute top-0 bottom-0 w-px bg-slate-400 z-[14] pointer-events-none" style={{ left: `${nowMin * pxPerMin}px` }} />
                       )}
+                      {showTrack && (
+                        <div className="absolute top-0 bottom-0 w-[2px] bg-red-600 z-[16] pointer-events-none" style={{ left: `${trackMin * pxPerMin}px` }} />
+                      )}
+                      {/* Actual execution on this vessel: run periods (green) and downtime (orange)
+                          drawn in a strip under the planned blocks; the plan itself is untouched */}
+                      {(tracking?.executions || []).filter(ex => ex.vessel === v.code).map(ex => {
+                        const parts = [];
+                        ex.segments.forEach((s, i) => {
+                          const sMs = Date.parse(s.started_at);
+                          const eMs = s.stopped_at ? Date.parse(s.stopped_at) : nowMs;
+                          if (i > 0 && ex.segments[i - 1].stopped_at) {
+                            parts.push({ kind: "down", from: Date.parse(ex.segments[i - 1].stopped_at), to: sMs });
+                          }
+                          parts.push({ kind: "run", from: sMs, to: eMs, restart: s.is_restart });
+                        });
+                        const last = ex.segments[ex.segments.length - 1];
+                        if (ex.status === "PAUSED" && last?.stopped_at) {
+                          parts.push({ kind: "down", from: Date.parse(last.stopped_at), to: nowMs, open: true });
+                        }
+                        return parts.map((p, i) => {
+                          const l = minFromUtc(p.from) * pxPerMin;
+                          const w = Math.max(2, (p.to - p.from) / 60000 * pxPerMin);
+                          return (
+                            <div
+                              key={`${ex.batch_uid}-${i}`}
+                              className={`gantt-exec-strip ${p.kind === "run" ? "gantt-exec-run" : "gantt-exec-down"} ${p.open ? "gantt-exec-open" : ""}`}
+                              style={{ left: `${l}px`, width: `${w}px` }}
+                              title={`${ex.order_no} #${ex.batch_no}: ${p.kind === "run" ? (p.restart ? "running after restart" : "running") : "downtime"} ${fmtISTTime(p.from)} – ${p.to === nowMs ? "now" : fmtISTTime(p.to)} (${fmtDuration((p.to - p.from) / 60000)})`}
+                            />
+                          );
+                        });
+                      })}
                       {dueInView && (
                         <div className="absolute top-0 bottom-0 border-l-2 border-dashed border-red-600 z-[15] pointer-events-none" style={{ left: `${dueMin * pxPerMin}px` }} />
                       )}
@@ -1387,10 +1664,16 @@ function App() {
                             } ${b.moved_by_hand && !isHighlighted && !isSearchMatch ? "ring-2 ring-amber-400" : ""} ${
                               belowMin ? "border-dashed" : ""
                             }`}
-                            title={`${b.order} • ${b.shade} (${b.batch_kg} kg) • ${startClock}–${endClock} (${b.duration_minutes} min) — double-click to edit`}
+                            title={`${b.order} • ${b.shade} (${b.batch_kg} kg) • ${startClock}–${endClock} (${b.duration_minutes} min)${execByUid[b.uid] ? ` • ${EXEC_STYLE[execByUid[b.uid].status].label}` : ""} — double-click to edit / start / stop`}
                           >
                             <div className="flex items-center justify-between gap-1 w-full overflow-hidden px-1 pointer-events-none">
                               <span className="font-bold truncate text-[11px] tracking-tight">
+                                {execByUid[b.uid] && (
+                                  <span
+                                    className={`inline-block w-2 h-2 rounded-full mr-1 align-middle ${execByUid[b.uid].status === "RUNNING" ? "animate-pulse" : ""}`}
+                                    style={{ backgroundColor: EXEC_STYLE[execByUid[b.uid].status].dot }}
+                                  />
+                                )}
                                 <OrderNo orderNo={b.order} order={orderByNo[b.order]} />
                                 {orderByNo[b.order]?.stock_short && <span className="text-red-600" title="Not enough stock"> ⚠</span>}
                                 {widthPx >= 170 && (
@@ -1492,8 +1775,23 @@ function App() {
                 <span>Holiday</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-[2px] h-3 bg-red-500"></span>
-                <span>Now</span>
+                <span className="w-[2px] h-3 bg-red-600"></span>
+                <span>Production clock (live when RUNNING, frozen when STOPPED)</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="w-px h-3 bg-slate-400"></span>
+                <span>Now (when the clock is stopped)</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: EXEC_STYLE.RUNNING.dot }}></span>
+                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: EXEC_STYLE.PAUSED.dot }}></span>
+                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: EXEC_STYLE.COMPLETED.dot }}></span>
+                <span>Batch running / paused / completed</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="w-5 h-[7px] rounded-sm gantt-exec-run"></span>
+                <span className="w-5 h-[7px] rounded-sm gantt-exec-down"></span>
+                <span>Actual running time / downtime (under the planned block)</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="text-red-600 font-bold">Order N ⚠</span>
@@ -1623,6 +1921,7 @@ function App() {
                   <th className="num-col">FILL</th>
                   <th>WASH BEFORE</th>
                   <th>START</th>
+                  <th>EXECUTION</th>
                 <th className="w-16 text-center">ACTION</th>
                 </tr>
               </thead>
@@ -1640,6 +1939,9 @@ function App() {
                     <td className="num-col text-slate-600">{b.fill_pct}%</td>
                     <td className="text-slate-600">{b.wash_before || "-"}</td>
                     <td className="text-slate-600 font-mono text-[11px]">{b.start}</td>
+                    <td onClick={e => e.stopPropagation()}>
+                      <ExecutionControls batch={b} execution={execByUid[b.uid]} onAction={trackingAction} busy={trackingBusy} compact />
+                    </td>
                     <td className="text-center" onClick={e => e.stopPropagation()}>
                       <button
                         onClick={() => setEditingBatch(b)}
@@ -1657,6 +1959,73 @@ function App() {
 
           {/* Batch Schedule Pagination */}
           <Pagination page={batchPage} totalPages={totalBatchPages} onChange={setBatchPage} />
+        </div>
+
+        {/* SECTION 7b: Production tracking — actual execution figures per vessel */}
+        <div className="mt-10">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+            <h2 className="text-base font-bold text-slate-900">Production tracking</h2>
+            <span className="text-[11px] text-slate-500">
+              From recorded start / stop / restart times · Asia/Kolkata · machine running time, not wall-clock time
+            </span>
+          </div>
+          {(tracking?.vessel_metrics || []).length === 0 ? (
+            <div className="border border-slate-200 rounded p-4 text-xs text-slate-500 bg-white">
+              No batch has been started yet. Use <b>▶ Start</b> in the batch schedule's Execution column, or double-click a batch on the Gantt chart.
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-slate-200 rounded">
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <th>VESSEL</th>
+                    <th>STATUS</th>
+                    <th className="num-col">RUNNING TIME</th>
+                    <th className="num-col">DOWNTIME</th>
+                    <th className="num-col">INTERRUPTIONS</th>
+                    <th className="num-col">PLANNED</th>
+                    <th className="num-col">ACTUAL VS PLANNED</th>
+                    <th>LAST COMPLETED</th>
+                    <th className="num-col">UTILIZATION</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tracking.vessel_metrics.map(vm => (
+                    <tr key={vm.vessel}>
+                      <td className="font-semibold text-slate-800">{vm.vessel}</td>
+                      <td className="text-[11px]">
+                        {vm.running > 0 && <span className="mr-1 px-1.5 py-0.5 rounded border bg-emerald-50 text-emerald-700 border-emerald-300">{vm.running} running</span>}
+                        {vm.paused > 0 && <span className="mr-1 px-1.5 py-0.5 rounded border bg-orange-50 text-orange-700 border-orange-300">{vm.paused} paused</span>}
+                        {vm.completed > 0 && <span className="px-1.5 py-0.5 rounded border bg-blue-50 text-blue-700 border-blue-300">{vm.completed} done</span>}
+                      </td>
+                      <td className="num-col font-medium">{fmtDuration(vm.running_min)}</td>
+                      <td className="num-col text-orange-700">{fmtDuration(vm.downtime_min)}</td>
+                      <td className="num-col">{vm.interruptions}</td>
+                      <td className="num-col text-slate-600">{fmtDuration(vm.planned_min)}</td>
+                      <td className={`num-col ${vm.variance_min > 0 ? "text-red-600" : "text-slate-600"}`}>
+                        {vm.variance_min > 0 ? "+" : ""}{fmtDuration(vm.variance_min)}
+                      </td>
+                      <td className="text-slate-600 font-mono text-[11px]">{vm.last_completed_at ? fmtISTDateTime(Date.parse(vm.last_completed_at)) : "-"}</td>
+                      <td className="num-col font-semibold">{vm.utilization_pct != null ? `${vm.utilization_pct}%` : "-"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {(tracking?.clock?.sessions || []).length > 0 && (
+            <details className="mt-2 text-[11px] text-slate-600">
+              <summary className="cursor-pointer select-none">Production clock history ({tracking.clock.sessions.length})</summary>
+              <ul className="mt-1 space-y-0.5 font-mono">
+                {tracking.clock.sessions.map(s => (
+                  <li key={s.id}>
+                    ▶ {fmtISTDateTime(Date.parse(s.started_at))} → {s.stopped_at ? `■ ${fmtISTDateTime(Date.parse(s.stopped_at))} (${fmtDuration((Date.parse(s.stopped_at) - Date.parse(s.started_at)) / 60000)})` : "running"}
+                    {s.time_source === "google" ? "  · Google time" : ""}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
 
         {/* SECTION 8: Schedule Effectiveness Table (Page 3) */}
@@ -1731,6 +2100,9 @@ function App() {
           batch={selectedBatch}
           vessels={data?.vessels || []}
           planStart={data?.plan_start}
+          execution={execByUid[selectedBatch.uid]}
+          onTrack={trackingAction}
+          trackBusy={trackingBusy}
           onClose={() => setSelectedBatch(null)}
           onMoveSuccess={(msg) => { setSelectedBatch(null); fetchData(); showToast(msg || "Batch moved successfully!"); }}
         />
@@ -1743,6 +2115,9 @@ function App() {
           vessels={data?.vessels || []}
           orders={data?.orders || []}
           planStart={data?.plan_start}
+          execution={execByUid[editingBatch.uid]}
+          onTrack={trackingAction}
+          trackBusy={trackingBusy}
           onClose={() => setEditingBatch(null)}
           onSuccess={(msg) => { setEditingBatch(null); fetchData(); showToast(msg || "Batch updated successfully!"); }}
           onDelete={(msg) => { setEditingBatch(null); fetchData(); showToast(msg || "Batch deleted.", "info"); }}
@@ -2424,7 +2799,7 @@ function AddDowntimeModal({ vessels, defaultStart, onClose, onSuccess }) {
 }
 
 // Batch Details & Move Modal
-function BatchDetailModal({ batch, vessels, planStart, onClose, onMoveSuccess }) {
+function BatchDetailModal({ batch, vessels, planStart, execution, onTrack, trackBusy, onClose, onMoveSuccess }) {
   const [targetVessel, setTargetVessel] = useState(batch.vessel);
   // Pick a real date & time; converted to minutes from the plan's day 0 for the server
   const [startAt, setStartAt] = useState(batch.start_iso || "");
@@ -2508,6 +2883,8 @@ function BatchDetailModal({ batch, vessels, planStart, onClose, onMoveSuccess })
           </a>
         )}
 
+        {onTrack && <ExecutionPanel batch={batch} execution={execution} onAction={onTrack} busy={trackBusy} />}
+
         {!batch.is_fixed && (
           <div className="mt-4 pt-3 border-t border-slate-100">
             <h4 className="font-bold text-slate-700 mb-2">Reschedule / Move Batch</h4>
@@ -2569,7 +2946,7 @@ if (rootElement) {
 
 
 // Batch Edit Modal (Full CRUD like Vessels and Orders)
-function EditBatchModal({ batch, vessels, orders, planStart, onClose, onSuccess, onDelete }) {
+function EditBatchModal({ batch, vessels, orders, planStart, execution, onTrack, trackBusy, onClose, onSuccess, onDelete }) {
   const [order, setOrder] = useState(batch.order || "");
   const [shade, setShade] = useState(batch.shade || "");
   const [vessel, setVessel] = useState(batch.vessel || "");
@@ -2787,6 +3164,8 @@ function EditBatchModal({ batch, vessels, orders, planStart, onClose, onSuccess,
               📅 Add to Google Calendar
             </a>
           )}
+
+          {onTrack && <ExecutionPanel batch={batch} execution={execution} onAction={onTrack} busy={trackBusy} />}
 
           <div className="flex items-center justify-between pt-4 border-t border-slate-100 mt-4">
             <button

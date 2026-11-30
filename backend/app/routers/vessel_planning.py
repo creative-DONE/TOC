@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import json
 import os
+import uuid
 
 from app.config import DATA_DIR
 from app.db.vessel_planning_data import (
@@ -180,6 +181,7 @@ def _load_state() -> bool:
     PLAN_BASE_TIME = base
     current_config, current_vessels, current_orders = config, vessels, orders
     current_batches, current_breakdowns = batches, breakdowns
+    _ensure_batch_uids()  # plans saved before uids existed
     return True
 
 class OrderCreate(BaseModel):
@@ -275,6 +277,30 @@ def _order_sort_key(o: Dict[str, Any]):
     return (o.get("priority", 2), due, o.get("id", 0))  # Optimised: priority, then due date
 
 
+def _is_pinned(b: Dict[str, Any]) -> bool:
+    """Batches the planner must leave exactly where they are: fixed plan, moved/edited by
+    hand, or already started on the shop floor (execution tracking)."""
+    return bool(b.get("is_fixed") or b.get("moved_by_hand") or b.get("execution_started"))
+
+
+def _ensure_batch_uids() -> None:
+    for b in current_batches:
+        if not b.get("uid"):
+            b["uid"] = uuid.uuid4().hex
+
+
+def find_batch_by_uid(uid: str) -> Optional[Dict[str, Any]]:
+    return next((b for b in current_batches if b.get("uid") == uid), None)
+
+
+def mark_execution_started(uid: str) -> None:
+    """Called by execution tracking: keep a started batch fixed in place from now on."""
+    b = find_batch_by_uid(uid)
+    if b is not None and not b.get("execution_started"):
+        b["execution_started"] = True
+        _save_state()
+
+
 def _allocate_stock() -> None:
     """Share one pool of material between all orders, in order-list sequence.
 
@@ -311,14 +337,15 @@ def _replan() -> None:
     global current_batches
     _allocate_stock()  # keeps to_dye_kg in step with the order quantities
     if not current_vessels:
-        current_batches = [b for b in current_batches if b.get("is_fixed") or b.get("moved_by_hand")]
+        current_batches = [b for b in current_batches if _is_pinned(b)]
+        _ensure_batch_uids()
         return
 
     order_nos = {o["order_no"] for o in current_orders}
     vessel_codes = {v["code"] for v in current_vessels}
     pinned = [
         b for b in current_batches
-        if (b.get("is_fixed") or b.get("moved_by_hand"))
+        if _is_pinned(b)
         and b.get("order") in order_nos and b.get("vessel") in vessel_codes
     ]
     wash_by_order = {o["order_no"]: int(o.get("wash_mins", 0) or 0) for o in current_orders}
@@ -364,6 +391,7 @@ def _replan() -> None:
             batch_no += 1
             b = {
                 "id": next_id,
+                "uid": uuid.uuid4().hex,  # permanent identity (ids are reused after re-planning)
                 "order": o["order_no"],
                 "shade": o["shade"],
                 "batch_no": batch_no,
@@ -386,6 +414,7 @@ def _replan() -> None:
                 last_on_vessel[v["code"]] = b
 
     current_batches = sorted(pinned + new_batches, key=lambda b: (b["start_minutes"], b["vessel"]))
+    _ensure_batch_uids()
 
 
 # Restore the last saved plan; only build a fresh one when nothing was saved yet

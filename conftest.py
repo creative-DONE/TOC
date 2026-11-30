@@ -9,6 +9,8 @@ os.environ.setdefault(
     "VESSEL_PLANNING_STATE_FILE",
     str(Path(tempfile.mkdtemp(prefix="vp-test-")) / "state.json"),
 )
+# No network calls to Google's clock during tests
+os.environ.setdefault("TIME_SYNC_DISABLED", "1")
 
 backend_dir = Path(__file__).resolve().parent / "backend"
 if str(backend_dir) not in sys.path:

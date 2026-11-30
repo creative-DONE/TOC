@@ -13,6 +13,7 @@ from app.models.schedule_models import (
     ScheduleQualityScoreLog, ScheduleTier, AlertSeverity
 )
 from app.models.history_models import HistoricalProduction, ScheduleStabilityLog
+from app.models.tracking_models import ProductionClockSession, BatchExecution, ExecutionSegment
 
 __all__ = [
     "Base",
@@ -23,5 +24,6 @@ __all__ = [
     "OrderPriority", "OrderStatus", "ReadinessStatus",
     "ProductionSchedule", "DisruptionEvent", "WhatIfScenario", "Alert",
     "ScheduleQualityScoreLog", "ScheduleTier", "AlertSeverity",
-    "HistoricalProduction", "ScheduleStabilityLog"
+    "HistoricalProduction", "ScheduleStabilityLog",
+    "ProductionClockSession", "BatchExecution", "ExecutionSegment"
 ]

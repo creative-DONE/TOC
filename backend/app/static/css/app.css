@@ -128,10 +128,19 @@ body {
   position: relative;
 }
 
+/* Header and rows must be as wide as the whole timeline, otherwise the sticky vessel
+   column scrolls away once you scroll further than the visible width */
+.gantt-container > div {
+  width: max-content;
+  min-width: 100%;
+}
+
 .gantt-row {
+  width: max-content;
+  min-width: 100%;
   display: flex;
   border-bottom: 1px solid #F1F5F9;
-  min-height: 46px;
+  min-height: 54px;
   align-items: stretch;
 }
 
@@ -157,10 +166,24 @@ body {
   position: relative;
 }
 
+/* Actual execution strip under the planned blocks (run = green, downtime = orange) */
+.gantt-exec-strip {
+  position: absolute;
+  bottom: 2px;
+  height: 7px;
+  border-radius: 2px;
+  z-index: 12;
+}
+.gantt-exec-run { background-color: #16A34A; }
+.gantt-exec-down {
+  background-image: repeating-linear-gradient(45deg, #F97316 0 3px, #FED7AA 3px 6px);
+}
+.gantt-exec-open { opacity: 0.75; }
+
 .gantt-batch-block {
   position: absolute;
   top: 3px;
-  bottom: 3px;
+  bottom: 12px; /* leaves room for the actual-execution strip */
   border-radius: 6px;
   font-size: 11px;
   display: flex;
