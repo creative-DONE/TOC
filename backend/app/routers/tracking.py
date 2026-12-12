@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.db.database import get_db
+from app.db.database import get_db, SessionLocal
 from app.models.tracking_models import ProductionClockSession, BatchExecution, ExecutionSegment
 from app.routers import vessel_planning as vp
 from app.services import time_sync
@@ -26,6 +26,34 @@ router = APIRouter(prefix="/api/vessel-planning/tracking", tags=["Production Tra
 
 # One lock for all tracking writes: prevents duplicate sessions/segments from double clicks
 _write_lock = threading.Lock()
+_session_factory = SessionLocal  # replaced by tests with an isolated database
+
+
+def _execution_statuses() -> Dict[str, str]:
+    """{batch_uid: status} for every recorded execution: the planner's lock source of truth."""
+    db = _session_factory()
+    try:
+        return {uid: status for uid, status in db.query(BatchExecution.batch_uid, BatchExecution.status).all()}
+    finally:
+        db.close()
+
+
+def _execution_progress() -> Dict[str, Dict[str, float]]:
+    """Remaining processing time of unfinished batches, for the planner's vessel occupancy."""
+    db = _session_factory()
+    try:
+        now = time_sync.utc_now()
+        out = {}
+        for ex in db.query(BatchExecution).filter(BatchExecution.status != "COMPLETED").all():
+            m = _execution_metrics(ex, now)
+            out[ex.batch_uid] = {"remaining_min": max(0.0, m["planned_min"] - m["running_min"])}
+        return out
+    finally:
+        db.close()
+
+
+vp.set_execution_status_provider(_execution_statuses)
+vp.set_execution_progress_provider(_execution_progress)
 
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:
@@ -199,20 +227,23 @@ def start_batch(uid: str, db: Session = Depends(get_db)):
         now = time_sync.utc_now()
         ex = _get_execution(db, uid)
         if ex is None:
-            batch = vp.find_batch_by_uid(uid)
-            if batch is None:
-                raise HTTPException(status_code=404, detail="Batch not found in the plan")
-            planned_start = vp.PLAN_BASE_TIME + timedelta(minutes=batch.get("start_minutes", 0))
-            ex = BatchExecution(
-                batch_uid=uid, batch_id=batch.get("id"), vessel=batch["vessel"], order_no=batch["order"],
-                shade=batch.get("shade"), batch_no=batch.get("batch_no"), batch_kg=batch.get("batch_kg"),
-                planned_start=planned_start, planned_minutes=batch.get("duration_minutes"),
-                status="RUNNING", first_started_at=now, updated_at=now,
-            )
-            ex.segments.append(ExecutionSegment(started_at=now, is_restart=False, downtime_before_sec=0.0))
-            db.add(ex)
-            db.commit()
-            vp.mark_execution_started(uid)  # keep this batch where it is in the plan
+            # Under the plan lock, so a re-plan can't replace this batch between the lookup
+            # and the lock being recorded (which would orphan the execution record)
+            with vp.plan_lock:
+                batch = vp.find_batch_by_uid(uid)
+                if batch is None:
+                    raise HTTPException(status_code=404, detail="Batch not found in the plan")
+                planned_start = vp.PLAN_BASE_TIME + timedelta(minutes=batch.get("start_minutes", 0))
+                ex = BatchExecution(
+                    batch_uid=uid, batch_id=batch.get("id"), vessel=batch["vessel"], order_no=batch["order"],
+                    shade=batch.get("shade"), batch_no=batch.get("batch_no"), batch_kg=batch.get("batch_kg"),
+                    planned_start=planned_start, planned_minutes=batch.get("duration_minutes"),
+                    status="RUNNING", first_started_at=now, updated_at=now,
+                )
+                ex.segments.append(ExecutionSegment(started_at=now, is_restart=False, downtime_before_sec=0.0))
+                db.add(ex)
+                db.commit()
+                vp.set_execution_status(uid, "RUNNING")  # locks the batch in the plan
         elif ex.status == "RUNNING":
             raise HTTPException(status_code=409, detail=f"{ex.order_no} on {ex.vessel} is already running")
         elif ex.status == "COMPLETED":
@@ -226,6 +257,8 @@ def start_batch(uid: str, db: Session = Depends(get_db)):
             ex.status = "RUNNING"
             ex.updated_at = now
             db.commit()
+            vp.set_execution_status(uid, "RUNNING")
+    vp.on_production_event()
     return _payload(db)
 
 
@@ -243,6 +276,8 @@ def stop_batch(uid: str, db: Session = Depends(get_db)):
         ex.status = "PAUSED"
         ex.updated_at = now
         db.commit()
+        vp.set_execution_status(uid, "PAUSED")
+    vp.on_production_event()
     return _payload(db)
 
 
@@ -262,4 +297,6 @@ def complete_batch(uid: str, db: Session = Depends(get_db)):
         ex.completed_at = now
         ex.updated_at = now
         db.commit()
+        vp.set_execution_status(uid, "COMPLETED")
+    vp.on_production_event()
     return _payload(db)

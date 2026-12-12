@@ -16,6 +16,21 @@ data/exports/*
 # Saved vessel-planning edits (local working data)
 data/vessel_planning_state.json
 data/vessel_planning_state.tmp
+# Production backups (database copies, plan state, manifests)
+data/backups/
+*.bak
+# SQLite side files and temporary databases
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.tmp
+# Test artifacts
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+prime-test-*/
 
 # Logs
 *.log

@@ -3,17 +3,16 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Never touch the real saved plan (data/vessel_planning_state.json) when testing
-os.environ.setdefault(
-    "VESSEL_PLANNING_STATE_FILE",
-    str(Path(tempfile.mkdtemp(prefix="vp-e2e-")) / "state.json"),
-)
-
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
 
 backend_dir = Path(__file__).resolve().parent / "backend"
 sys.path.insert(0, str(backend_dir))
+
+# Never touch live data (database, saved plan, exports), also when run as `python test_e2e.py`
+import testing_isolation
+testing_isolation.activate()
+testing_isolation.bootstrap_database()
 
 from starlette.testclient import TestClient
 from app.main import app

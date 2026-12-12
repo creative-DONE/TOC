@@ -38,12 +38,15 @@ def env(monkeypatch):
 
     clock = FakeClock()
     monkeypatch.setattr(time_sync, "utc_now", lambda: clock.now)
+    monkeypatch.setattr(tracking, "_session_factory", Session)
+    monkeypatch.setattr(vp, "_execution_status_provider", tracking._execution_statuses)
     app = FastAPI()
     app.include_router(tracking.router)
+    app.include_router(vp.router)
     app.dependency_overrides[get_db] = override_db
-    vp.reset_schedule()
+    vp._reset_state()
     yield TestClient(app), clock
-    vp.reset_schedule()
+    vp._reset_state()
 
 
 def _ex(payload, uid):

@@ -5,6 +5,11 @@ import traceback
 backend_dir = Path(__file__).resolve().parent / "backend"
 sys.path.insert(0, str(backend_dir))
 
+# Never touch live data (database, saved plan, exports): temporary seeded copy instead
+import testing_isolation
+testing_isolation.activate()
+testing_isolation.bootstrap_database()
+
 from app.db.database import SessionLocal
 from backend.tests.test_toc_engine import test_identify_system_bottleneck, test_five_focusing_steps
 from backend.tests.test_changeover import test_same_colour_changeover, test_light_to_dark_vs_dark_to_light, test_fabric_penalty

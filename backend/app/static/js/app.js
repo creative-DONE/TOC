@@ -251,6 +251,74 @@ function ConfirmDialog({ message, onAnswer }) {
   );
 }
 
+// Dropping a batch on another vessel: choose how many kg to transfer, preview, confirm
+function TransferDialog({ batch, vessel, targets, send, onClose, onDone }) {
+  const span = targets?.partial?.[vessel.code];
+  const whole = !targets || targets.valid.includes(vessel.code);
+  const [qty, setQty] = useState(String(whole ? batch.batch_kg : span.suggested));
+  const [preview, setPreview] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const kg = Number(qty);
+  const left = Math.round((batch.batch_kg - kg) * 100) / 100;
+  const pct = (q, cap) => (q >= 0 && cap ? `${(q / cap * 100).toFixed(1)}%` : "-");
+  const run = async (apply) => {
+    setBusy(true);
+    setError("");
+    try {
+      const out = await send(apply, kg, !!preview?.warnings.length);
+      if (apply) onDone(out); else setPreview(out);
+    } catch (err) {
+      setPreview(null);
+      setError(err.message);
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
+      <div role="dialog" className="transfer-dialog bg-white rounded-lg shadow-xl border border-slate-200 max-w-md w-full p-5 text-xs text-slate-600">
+        <h3 className="font-bold text-sm text-slate-800 mb-3">Transfer {batch.order} #{batch.batch_no} to {vessel.code}</h3>
+        <label className="flex items-center gap-2 mb-1">
+          Quantity to transfer (kg)
+          <input type="number" min="1" max={batch.batch_kg} step="1" autoFocus value={qty}
+            onChange={e => { setQty(e.target.value); setPreview(null); setError(""); }}
+            className="border border-slate-300 rounded px-2 py-1 w-28" />
+        </label>
+        {span && (
+          <p className="text-slate-500 mb-2">
+            Part of the batch: {span.min} to {span.max} kg
+            {span.balanced_min != null ? `; even filling at ${span.balanced_min} to ${span.balanced_max} kg` : ""}
+            {whole ? `; or all ${batch.batch_kg} kg` : ""}.
+          </p>
+        )}
+        <table className="w-full my-2 text-left">
+          <thead><tr><th>Vessel</th><th>Capacity</th><th>Quantity after</th><th>Filling</th></tr></thead>
+          <tbody>
+            <tr><td>{batch.vessel} (source)</td><td>{batch.max_cap} kg</td><td>{left >= 0 ? left : "-"} kg</td>
+              <td>{pct(batch.batch_kg, batch.max_cap)} → {pct(left, batch.max_cap)}</td></tr>
+            <tr><td>{vessel.code} (destination)</td><td>{vessel.max_cap} kg</td><td>{kg || 0} kg</td><td>{pct(kg, vessel.max_cap)}</td></tr>
+          </tbody>
+        </table>
+        {preview && (
+          <div className="border-t border-slate-200 pt-2">
+            <p>{preview.quantity} kg on {preview.vessel}, {preview.start} – {preview.end}; {preview.remaining} kg stays on {batch.vessel}.</p>
+            <p>{preview.rearranged.length ? `Rearranged: ${preview.rearranged.join("; ")}.` : "No other batch moves."}</p>
+            {preview.warnings.map(w => <p key={w} className="text-amber-700 font-medium">Warning: {w}. Confirm to accept.</p>)}
+          </div>
+        )}
+        {error && <p className="text-red-600 font-medium">{error}</p>}
+        <div className="flex justify-end gap-2 mt-4">
+          <button onClick={onClose} className="px-3 py-1.5 border border-slate-300 rounded hover:bg-slate-50">Cancel</button>
+          <button disabled={busy || !(kg > 0)} onClick={() => run(!!preview)}
+            className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded font-medium disabled:opacity-50">
+            {preview ? "Confirm" : "Preview"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // "order 1" matches exactly Order 1 (not Order 10/11...); any other text is a substring match
 function orderMatches(orderNo, term) {
   if (!orderNo || !term) return false;
@@ -796,6 +864,79 @@ function App() {
     setZoom(avail / 1440);
   };
 
+  // Drag and drop of unstarted batches. The server decides what is allowed.
+  const [dragTargets, setDragTargets] = useState(null); // { valid, partial, refused } while dragging
+  const [transfer, setTransfer] = useState(null); // dialog after a drop on another vessel
+  const dragRef = useRef(null);
+  const canDrag = (b) => !(b.is_fixed || b.execution_started || b.execution_status || execByUid[b.uid]);
+  const moveError = async (res) => {
+    const msg = await apiError(res, "Cannot move this batch");
+    // an older server that is still running does not have these requests yet
+    return msg === "Not Found" || res.status === 405 ? "Moving batches needs the server to be restarted first" : msg;
+  };
+  const startDrag = (e, b) => {
+    dragRef.current = { batch: b, grabPx: e.clientX - e.currentTarget.getBoundingClientRect().left };
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", String(b.id));
+    setHoveredBatch(null);
+    fetch(`/api/vessel-planning/move-targets/${b.id}`).then(async res => {
+      if (!res.ok) throw new Error(await moveError(res));
+      const targets = await res.json();
+      if (dragRef.current?.batch.id === b.id) { dragRef.current.targets = targets; setDragTargets(targets); }
+    }).catch(err => showToast(err.message, "error"));
+  };
+  const endDrag = () => { dragRef.current = null; setDragTargets(null); };
+  const dropBatch = async (e, vesselCode) => {
+    e.preventDefault();
+    const drag = dragRef.current;
+    if (!drag) return;
+    const x = e.clientX - e.currentTarget.getBoundingClientRect().left;
+    endDrag();
+    const b = drag.batch;
+    const pointerMin = x / pxPerMin;
+    const start = Math.max(0, Math.round((x - drag.grabPx) / pxPerMin / 5) * 5);
+    // dropped on another batch: go before its first half, after its second half
+    const over = (data?.batches || []).find(o => o.vessel === vesselCode && o.id !== b.id &&
+      pointerMin >= o.start_minutes && pointerMin < o.start_minutes + o.duration_minutes);
+    if (!over && vesselCode === b.vessel && start === b.start_minutes) return;
+    const payload = { batch_id: b.id, uid: b.uid, target_vessel: vesselCode, target_start_min: start };
+    if (over) {
+      payload.ref_batch_id = over.id;
+      payload.side = pointerMin < over.start_minutes + over.duration_minutes / 2 ? "before" : "after";
+    }
+    const send = async (url, extra) => {
+      const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, ...extra }) });
+      if (!res.ok) throw new Error(await moveError(res));
+      const out = await res.json();
+      // a server still running the previous version would ignore the quantity: stop at the preview
+      if (url.endsWith("/preview") && !out.warnings) throw new Error("Moving batches needs the server to be restarted first");
+      return out;
+    };
+    try {
+      if (vesselCode !== b.vessel) {
+        const res = drag.targets ? null : await fetch(`/api/vessel-planning/move-targets/${b.id}`);
+        if (res && !res.ok) throw new Error(await moveError(res));
+        const targets = drag.targets || await res.json();
+        if (targets.valid.includes(vesselCode) || targets.partial?.[vesselCode]) {
+          const vessel = data.vessels.find(v => v.code === vesselCode);
+          setTransfer({ batch: b, vessel, targets, send: (apply, quantity, accept) =>
+            send(`/api/vessel-planning/move-batch${apply ? "" : "/preview"}`, { quantity, accept_fill_difference: accept }) });
+          return;
+        }
+      }
+      const p = await send("/api/vessel-planning/move-batch/preview");
+      const others = (p.rearranged.length ? ` Rearranged: ${p.rearranged.join("; ")}.` : " No other batch moves.")
+        + p.warnings.map(w => ` Warning: ${w}.`).join("");
+      const yes = await askConfirm(`Move ${b.order} #${b.batch_no} (${b.batch_kg} kg) from ${b.vessel}, ${b.start} to ${p.vessel}, ${p.start} – ${p.end}?${others}`);
+      if (!yes) return;
+      await send("/api/vessel-planning/move-batch", { accept_fill_difference: p.warnings.length > 0 });
+      showToast(`${b.order} #${b.batch_no} moved to ${p.vessel}, ${p.start}`);
+      await fetchData();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
   const shadeColors = useMemo(() => {
     const map = {};
     (data?.batches || []).forEach(b => { if (b.shade && !map[b.shade]) map[b.shade] = getOrderColor(b.shade); });
@@ -867,6 +1008,13 @@ function App() {
   return (
     <div className="min-h-screen bg-white text-slate-800 font-sans pb-16">
       {confirmState && <ConfirmDialog message={confirmState.message} onAnswer={answerConfirm} />}
+      {transfer && (
+        <TransferDialog {...transfer} onClose={() => setTransfer(null)} onDone={async (out) => {
+          setTransfer(null);
+          showToast(`${out.quantity} kg of ${transfer.batch.order} moved to ${out.vessel}, ${out.start}`);
+          await fetchData();
+        }} />
+      )}
 
       {/* Toast Notification */}
       {notification && (
@@ -1582,8 +1730,13 @@ function App() {
 
                     {/* Timeline Area with Batches */}
                     <div
-                      className="gantt-timeline-area"
+                      className={`gantt-timeline-area ${dragTargets ? (dragTargets.valid.includes(v.code) ? "gantt-drop-valid" : dragTargets.partial?.[v.code] ? "gantt-drop-partial" : "gantt-drop-refused") : ""}`}
                       style={{ width: `${timelinePixelWidth}px`, minWidth: `${timelinePixelWidth}px`, ...gridStyle }}
+                      data-vessel={v.code}
+                      onDragOver={e => { if (dragRef.current) e.preventDefault(); }}
+                      onDrop={e => dropBatch(e, v.code)}
+                      title={dragTargets?.refused[v.code] || undefined}
+                      data-drop={dragTargets?.partial?.[v.code] ? "partial" : undefined}
                     >
                       {showNow && !clockRunning && (
                         <div className="absolute top-0 bottom-0 w-px bg-slate-400 z-[14] pointer-events-none" style={{ left: `${nowMin * pxPerMin}px` }} />
@@ -1667,6 +1820,10 @@ function App() {
                         return (
                           <div
                             key={b.id}
+                            data-batch={b.id}
+                            draggable={canDrag(b)}
+                            onDragStart={e => startDrag(e, b)}
+                            onDragEnd={endDrag}
                             onClick={() => setHighlightedOrder(b.order === highlightedOrder ? null : b.order)}
                             onDoubleClick={() => setEditingBatch(b)}
                             onMouseEnter={e => {
@@ -1689,7 +1846,7 @@ function App() {
                             } ${b.moved_by_hand && !isHighlighted && !isSearchMatch ? "ring-2 ring-amber-400" : ""} ${
                               belowMin ? "border-dashed" : ""
                             }`}
-                            title={`${b.order} • ${b.shade} (${b.batch_kg} kg) • ${startClock}–${endClock} (${b.duration_minutes} min)${execByUid[b.uid] ? ` • ${EXEC_STYLE[execByUid[b.uid].status].label}` : ""} — double-click to edit / start / stop`}
+                            title={`${b.order} • ${b.shade} (${b.batch_kg} kg) • ${startClock}–${endClock} (${b.duration_minutes} min)${execByUid[b.uid] ? ` • ${EXEC_STYLE[execByUid[b.uid].status].label}` : ""} — double-click to edit / start / stop${canDrag(b) ? "; drag to move" : ""}`}
                           >
                             <div className="flex items-center justify-between gap-1 w-full overflow-hidden px-1 pointer-events-none">
                               <span className="font-bold truncate text-[11px] tracking-tight">

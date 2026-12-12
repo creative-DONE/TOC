@@ -1,17 +1,39 @@
 import os
+import sys
 from pathlib import Path
 from pydantic import BaseModel
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
-DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(exist_ok=True)
+LIVE_DATA_DIR = (BASE_DIR / "data").resolve()  # live production data: DB, plan state, exports
+
+
+def running_automated_tests() -> bool:
+    """True inside pytest or a test runner (testing_isolation.activate sets PRIME_TEST_MODE)."""
+    return os.environ.get("PRIME_TEST_MODE") == "1" or "pytest" in sys.modules
+
+
+def guard_not_live(path, what: str) -> None:
+    """Fail-safe: automated tests must never read or write live production data."""
+    if not running_automated_tests():
+        return
+    p = Path(path).resolve()
+    if p == LIVE_DATA_DIR or LIVE_DATA_DIR in p.parents:
+        raise RuntimeError(
+            f"Refusing to use live production {what} during automated tests: {p}. "
+            f"Tests must call testing_isolation.activate() before importing the app.")
+
+
+# PRIME_DATA_DIR redirects all data (DB, plan state, exports); unset in production
+DATA_DIR = Path(os.environ["PRIME_DATA_DIR"]) if os.environ.get("PRIME_DATA_DIR") else BASE_DIR / "data"
+guard_not_live(DATA_DIR, "data folder")
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 EXPORTS_DIR = DATA_DIR / "exports"
 EXPORTS_DIR.mkdir(exist_ok=True)
 
 class Settings(BaseModel):
     PROJECT_NAME: str = "TOC Textile Colouring Production Scheduler"
     VERSION: str = "2.0.0"
-    DATABASE_URL: str = f"sqlite:///{DATA_DIR / 'textile_production.db'}"
+    DATABASE_URL: str = os.environ.get("PRIME_DATABASE_URL") or f"sqlite:///{DATA_DIR / 'textile_production.db'}"
     
     # 7-Day Advance Planning Rule
     ADVANCE_PLANNING_DAYS: int = 7

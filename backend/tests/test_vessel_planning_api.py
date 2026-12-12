@@ -111,10 +111,11 @@ def test_shared_stock_is_saved_and_validated():
 def test_batch_edit_is_kept_and_rest_reorganised():
     batch = vp.current_batches[0]
     target = max(vp.current_vessels, key=lambda v: v["max_cap"])
-    res = vp.update_batch(batch["id"], vp.BatchUpdate(vessel=target["code"], batch_kg=10, start_minutes=600))
+    later = vp._now_min() + 600  # hand placement must not be in the past
+    res = vp.update_batch(batch["id"], vp.BatchUpdate(vessel=target["code"], batch_kg=10, start_minutes=later))
     edited = res["batch"]
     assert edited in vp.current_batches and edited["moved_by_hand"]
-    assert edited["vessel"] == target["code"] and edited["start_minutes"] == 600
+    assert edited["vessel"] == target["code"] and edited["start_minutes"] == later
     with pytest.raises(HTTPException):
         vp.update_batch(edited["id"], vp.BatchUpdate(batch_kg=10**6))
     with pytest.raises(HTTPException):
@@ -210,6 +211,6 @@ def test_move_batch_validates_vessel_and_updates_caps():
     with pytest.raises(HTTPException):
         vp.move_batch(vp.MoveBatchRequest(batch_id=batch["id"], target_vessel="NOPE", target_start_min=0))
     target = max(vp.current_vessels, key=lambda v: v["max_cap"])
-    moved = vp.move_batch(vp.MoveBatchRequest(batch_id=batch["id"], target_vessel=target["code"], target_start_min=60))["batch"]
+    moved = vp.move_batch(vp.MoveBatchRequest(batch_id=batch["id"], target_vessel=target["code"], target_start_min=vp._now_min() + 60))["batch"]
     assert moved["max_cap"] == target["max_cap"]
     assert moved["moved_by_hand"] is True
